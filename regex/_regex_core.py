@@ -4523,6 +4523,7 @@ class Scanner:
             # Parse the regular expression.
             source = Source(phrase)
             info = Info(flags, source.char_type)
+            source.use_unicode_space(bool(info.flags & VERSION1))
             source.ignore_space = bool(info.flags & VERBOSE)
             parsed = _parse_pattern(source, info)
             if not source.at_end():

@@ -4473,6 +4473,11 @@ thing
         self.assertEqual(bool(regex.fullmatch("a \t\n\r\f\vb # c", "ab", flags=regex.V0 | regex.X)), True)
         self.assertEqual(bool(regex.fullmatch("a\xA0b", "a\xA0b", flags=regex.V0 | regex.X)), True)
         self.assertEqual(bool(regex.fullmatch("a\xA0b", "ab", flags=regex.V1 | regex.X)), True)
+        scanner = regex.Scanner([("a\xa0b", lambda s, t: t)], flags=regex.V0 | regex.X)
+        self.assertEqual(scanner.scan("a\xa0b"), (["a\xa0b"], ""))
+        self.assertEqual(scanner.scan("ab"), ([], "ab"))
+        scanner = regex.Scanner([("a\xa0b", lambda s, t: t)], flags=regex.V1 | regex.X)
+        self.assertEqual(scanner.scan("ab"), (["ab"], ""))
 
         # PR 635: Fix out-of-bounds read in the partial-match string search
         self.assertEqual(regex.search("abcde" * 5, "xy", partial=True).span(), (2, 2))
