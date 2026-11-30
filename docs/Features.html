@@ -3,7 +3,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en" lang="en">
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-<meta name="generator" content="Docutils 0.21.2: https://docutils.sourceforge.io/" />
+<meta name="generator" content="Docutils 0.23: https://docutils.sourceforge.io/" />
 <title>README.rst</title>
 <style type="text/css">
 
@@ -382,7 +382,7 @@ ul.auto-toc {
 </div>
 <div class="section" id="unicode">
 <h1>Unicode</h1>
-<p>This module supports Unicode 17.0.0. Full Unicode case-folding is supported.</p>
+<p>This module supports Unicode 18.0.0. Full Unicode case-folding is supported. The relevant Unicode definitions are at <a class="reference external" href="https://www.unicode.org/Public/18.0.0/">https://www.unicode.org/Public/18.0.0/</a> and <a class="reference external" href="https://www.unicode.org/reports/tr29/">https://www.unicode.org/reports/tr29/</a>.</p>
 </div>
 <div class="section" id="flags">
 <h1>Flags</h1>
@@ -496,6 +496,7 @@ ul.auto-toc {
 <div class="section" id="added-posix-matching-leftmost-longest-hg-issue-150">
 <h2>Added POSIX matching (leftmost longest) (<a class="reference external" href="https://github.com/mrabarnett/mrab-regex/issues/150">Hg issue 150</a>)</h2>
 <p>The POSIX standard for regex is to return the leftmost longest match. This can be turned on using the <tt class="docutils literal">POSIX</tt> flag.</p>
+<p>It looks for the longest overall match. It doesn't look for the longest match for each group.</p>
 <pre class="code python literal-block">
 <span class="operator">&gt;&gt;&gt;</span> <span class="comment single"># Normal matching.</span><span class="whitespace">
 </span><span class="operator">&gt;&gt;&gt;</span> <span class="name">regex</span><span class="operator">.</span><span class="name">search</span><span class="punctuation">(</span><span class="literal string affix">r</span><span class="literal string single">'Mr|Mrs'</span><span class="punctuation">,</span> <span class="literal string single">'Mrs'</span><span class="punctuation">)</span><span class="whitespace">

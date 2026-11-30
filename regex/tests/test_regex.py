@@ -4465,6 +4465,15 @@ thing
         self.assertEqual(bool(regex.compile(r"(?V1)[a&&[\PL\pL]]")), True)
         self.assertEqual(bool(regex.compile(r"(?V1)[a&&[\PL\pL]]", regex.IGNORECASE)), True)
 
+        self.assertEqual(bool(regex.fullmatch("a\u0085\xA0\u001C\u3000b", "a\u0085\xA0\u001C\u3000b", flags=regex.V0 | regex.X)), True)
+        self.assertEqual(bool(regex.fullmatch("a\u0085\xA0\u001C\u3000b", "ab", flags=regex.V0 | regex.X)), False)
+        self.assertEqual(bool(regex.fullmatch("a\u0085\xA0\u001C\u3000b", "ab", flags=regex.V1 | regex.X)), True)
+
+        # Git issue 634: VERBOSE mode ignores non-ASCII whitespace in VERSION0
+        self.assertEqual(bool(regex.fullmatch("a \t\n\r\f\vb # c", "ab", flags=regex.V0 | regex.X)), True)
+        self.assertEqual(bool(regex.fullmatch("a\xA0b", "a\xA0b", flags=regex.V0 | regex.X)), True)
+        self.assertEqual(bool(regex.fullmatch("a\xA0b", "ab", flags=regex.V1 | regex.X)), True)
+
         # PR 635: Fix out-of-bounds read in the partial-match string search
         self.assertEqual(regex.search("abcde" * 5, "xy", partial=True).span(), (2, 2))
         self.assertEqual(regex.search("(?i)" + "abcde" * 5, "xy", partial=True).span(), (2, 2))
@@ -4722,7 +4731,7 @@ thing
         self.assertEqual((m2.group("g1"), m2.group("g2"), m2.group("g3")), ("aa", "bb", None))
 
         rev_pat = regex.compile(
-            f"(?r)(?(DEFINE){unused_defs}(?<num>[0-9]+(?:\.[0-9]+)*))(?P<n>(?&num))"
+            f"(?r)(?(DEFINE){unused_defs}(?<num>[0-9]+(?:\\.[0-9]+)*))(?P<n>(?&num))"
         )
         self.assertEqual([m.group("n") for m in rev_pat.finditer("a 1.2 b 34.56 c")], ["34.56", "1.2"])
 

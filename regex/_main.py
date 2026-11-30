@@ -170,6 +170,8 @@ second character.
     \z              Matches only at the end of the string. Alias of \Z.
     \\              Matches a literal backslash.
 
+The relevant Unicode definitions are at https://www.unicode.org/Public/18.0.0/ and https://www.unicode.org/reports/tr29/.
+
 This module exports the following functions:
     match        Match a regular expression pattern at the beginning of a string.
     prefixmatch  Match a regular expression pattern at the beginning of a string.
@@ -244,7 +246,7 @@ __all__ = ["cache_all", "compile", "DEFAULT_VERSION", "escape", "findall",
   "VERSION1", "X", "VERBOSE", "W", "WORD", "error", "Regex", "__version__",
   "__doc__", "RegexFlag"]
 
-__version__ = "2026.11.25"
+__version__ = "2026.11.30"
 
 # --------------------------------------------------------------------
 # Public interface.
@@ -541,6 +543,7 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
             info = _Info(global_flags, source.char_type, kwargs)
             info.guess_encoding = guess_encoding
             source.ignore_space = bool(info.flags & VERBOSE)
+            source.use_unicode_space(bool(info.flags & VERSION1))
             parsed = _parse_pattern(source, info)
             break
         except _UnscopedFlagSet:

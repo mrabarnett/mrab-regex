@@ -1,3 +1,13 @@
+Version 2026.11.30:
+
+    Git issue 649: test_regex.py:4719: SyntaxWarning: "\." is an invalid escape sequence
+
+    PR 550: Adding clear links to the unicode documentation so that users can find the valid values for the \p{} syntax
+
+    PR 651: Ignore the case flags of uncased characters when checking the firstset
+
+    Git issue 634: VERBOSE mode ignores non-ASCII whitespace in VERSION0 (PR 652)
+
 Version 2026.11.25:
 
     PR 647: Use sparse active-repeat checkpoints in push_repeats/pop_repeats and guard resets

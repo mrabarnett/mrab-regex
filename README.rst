@@ -21,7 +21,7 @@ The regex module releases the GIL during matching on instances of the built-in (
 Unicode
 -------
 
-This module supports Unicode 18.0.0. Full Unicode case-folding is supported.
+This module supports Unicode 18.0.0. Full Unicode case-folding is supported. The relevant Unicode definitions are at https://www.unicode.org/Public/18.0.0/ and https://www.unicode.org/reports/tr29/.
 
 Flags
 -----
