@@ -4130,6 +4130,14 @@ class StringSet(Branch):
     def __del__(self):
         self.info = None
 
+# The whitespace that VERBOSE mode ignores in VERSION0, as in the re module.
+_V0_VERBOSE_SPACE = frozenset(" \t\n\r\f\v")
+
+def _set_verbose_space(source, info):
+    "Sets which whitespace VERBOSE mode ignores for the pattern's version."
+    if ((info.flags & _ALL_VERSIONS) or DEFAULT_VERSION) == VERSION0:
+        source.is_space = _V0_VERBOSE_SPACE.__contains__
+
 class Source:
     "Scanner for the regular expression source string."
     def __init__(self, string):
@@ -4142,6 +4150,9 @@ class Source:
 
         self.pos = 0
         self.ignore_space = False
+        # The test for whitespace that VERBOSE mode ignores. VERSION0 narrows
+        # it to the ASCII whitespace that the re module ignores.
+        self.is_space = str.isspace
         self.sep = string[ : 0]
 
     def peek(self, override_ignore=False):
@@ -4151,7 +4162,7 @@ class Source:
         try:
             if self.ignore_space and not override_ignore:
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         # Skip over the whitespace.
                         pos += 1
                     elif string[pos] == "#":
@@ -4175,7 +4186,7 @@ class Source:
         try:
             if self.ignore_space and not override_ignore:
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         # Skip over the whitespace.
                         pos += 1
                     elif string[pos] == "#":
@@ -4206,7 +4217,7 @@ class Source:
 
                 while len(substring) < count:
                     while True:
-                        if string[pos].isspace():
+                        if self.is_space(string[pos]):
                             # Skip over the whitespace.
                             pos += 1
                         elif string[pos] == "#":
@@ -4243,7 +4254,7 @@ class Source:
                 substring = []
 
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         # Skip over the whitespace.
                         pos += 1
                     elif string[pos] == "#":
@@ -4289,7 +4300,7 @@ class Source:
         try:
             if self.ignore_space:
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         # Skip over the whitespace.
                         pos += 1
                     elif string[pos] == "#":
@@ -4319,7 +4330,7 @@ class Source:
             try:
                 for c in substring:
                     while True:
-                        if string[pos].isspace():
+                        if self.is_space(string[pos]):
                             # Skip over the whitespace.
                             pos += 1
                         elif string[pos] == "#":
@@ -4361,7 +4372,7 @@ class Source:
         try:
             if self.ignore_space:
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         pos += 1
                     elif string[pos] == "#":
                         pos = string.index("\n", pos)
@@ -4514,6 +4525,7 @@ class Scanner:
             # Parse the regular expression.
             source = Source(phrase)
             info = Info(flags, source.char_type)
+            _set_verbose_space(source, info)
             source.ignore_space = bool(info.flags & VERBOSE)
             parsed = _parse_pattern(source, info)
             if not source.at_end():

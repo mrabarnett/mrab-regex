@@ -433,7 +433,7 @@ from regex._regex_core import *
 from regex._regex_core import (_ALL_VERSIONS, _ALL_ENCODINGS, _FirstSetError,
   _UnscopedFlagSet, _check_group_features, _compile_firstset,
   _compile_replacement, _flatten_code, _fold_case, _get_required_string,
-  _parse_pattern, _shrink_cache)
+  _parse_pattern, _set_verbose_space, _shrink_cache)
 from regex._regex_core import (ALNUM as _ALNUM, Info as _Info, OP as _OP, Source
   as _Source, Fuzzy as _Fuzzy)
 
@@ -540,6 +540,7 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
             source = _Source(pattern)
             info = _Info(global_flags, source.char_type, kwargs)
             info.guess_encoding = guess_encoding
+            _set_verbose_space(source, info)
             source.ignore_space = bool(info.flags & VERBOSE)
             parsed = _parse_pattern(source, info)
             break

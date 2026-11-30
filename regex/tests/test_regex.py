@@ -4476,6 +4476,25 @@ thing
         # Git issue 636: \X splits Indic conjuncts since 2026.11.7 (GB9c never applies)
         self.assertEqual([m for m in regex.findall(r"\X", "\u0915\u094D\u0937")], ["\u0915\u094D\u0937"])
 
+        # Git issue 634: VERBOSE mode ignores non-ASCII whitespace, including
+        # in VERSION0.
+        for space in ["\u0085", "\u00A0", "\u001C", "\u3000"]:
+            pattern = "a" + space + "b"
+            self.assertEqual(bool(regex.fullmatch(pattern, pattern,
+              flags=regex.V0 | regex.X)), True)
+            self.assertEqual(bool(regex.fullmatch(pattern, "ab",
+              flags=regex.V0 | regex.X)), False)
+            self.assertEqual(bool(regex.fullmatch(pattern, "ab",
+              flags=regex.V1 | regex.X)), True)
+
+        self.assertEqual(bool(regex.fullmatch(b"a\xa0b", b"a\xa0b",
+          flags=regex.V0 | regex.X)), True)
+        self.assertEqual(bool(regex.fullmatch("a \t\n\r\f\vb # c", "ab",
+          flags=regex.V0 | regex.X)), True)
+        self.assertEqual(bool(regex.fullmatch("(?x)a\u00A0b", "a\u00A0b")),
+          True)
+        self.assertEqual(bool(regex.fullmatch("(?V1x)a\u00A0b", "ab")), True)
+
         # Git issue 642: `[^a]|[^b]` matches like `[^ab]`, and negated sets miss matches next to `(?i:...)`
         self.assertEqual(regex.findall(r'[^a]|[^b]', 'ab'), ['a', 'b'])
         self.assertEqual(regex.findall(r'(?:[^,]|[^;])+', 'a,b;c'), ['a,b;c'])
