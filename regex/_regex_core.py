@@ -1084,14 +1084,21 @@ def parse_common(source, info):
     "Parses a common groups branch."
     # Capture group numbers in different branches can reuse the group numbers.
     initial_group_count = info.group_count
+    # The group numbers used so far in the current branch.
+    outer_branch_groups = info.branch_groups
+    info.branch_groups = set(outer_branch_groups)
     branches = [parse_sequence(source, info)]
     final_group_count = info.group_count
+    used_groups = info.branch_groups
     while source.match("|"):
         info.group_count = initial_group_count
+        info.branch_groups = set(outer_branch_groups)
         branches.append(parse_sequence(source, info))
         final_group_count = max(final_group_count, info.group_count)
+        used_groups |= info.branch_groups
 
     info.group_count = final_group_count
+    info.branch_groups = outer_branch_groups | used_groups
     source.expect(")")
 
     if len(branches) == 1:
@@ -4406,6 +4413,7 @@ class Info:
         self.named_lists_used = {}
         self.open_groups = []
         self.open_group_count = {}
+        self.branch_groups = set()
         self.defined_groups = {}
         self.group_calls = []
         self.private_groups = {}
@@ -4415,6 +4423,10 @@ class Info:
         if group is None:
             while True:
                 self.group_count += 1
+                # Don't reuse a group number that's already used in this
+                # branch of a branch reset.
+                if self.group_count in self.branch_groups:
+                    continue
                 if name is None or self.group_count not in self.group_name:
                     break
 
@@ -4422,6 +4434,8 @@ class Info:
             if name:
                 self.group_index[name] = group
                 self.group_name[group] = name
+
+        self.branch_groups.add(group)
 
         if group in self.open_groups:
             # We have a nested named group. We'll assign it a private group
