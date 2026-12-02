@@ -2570,7 +2570,24 @@ class CallGroup(RegexBase):
         raise error("group reference not allowed", self.pattern, self.position)
 
     def _compile(self, reverse, fuzzy):
-        return [(OP.GROUP_CALL, self.call_ref)]
+        # This call might be in a copy of a group that was made for a call with
+        # different features, in which case it must call a group with the
+        # features of that copy.
+        key = self.group, reverse, fuzzy
+        ref = self.info.call_refs.get(key)
+        if ref is None:
+            # There isn't a group with these features yet, so we'll need to
+            # make a copy of it.
+            ref = len(self.info.call_refs)
+            self.info.call_refs[key] = ref
+            if self.group == 0:
+                group = CallRef(ref, self.info.parsed)
+            else:
+                group = self.info.defined_groups[self.group][0]
+
+            self.info.additional_groups.append((group, reverse, fuzzy))
+
+        return [(OP.GROUP_CALL, ref)]
 
     def dump(self, indent, reverse):
         print("{}GROUP_CALL {}".format(INDENT * indent, self.group))
@@ -4491,6 +4508,7 @@ def _check_group_features(info, parsed):
 
     info.call_refs = call_refs
     info.additional_groups = additional_groups
+    info.parsed = parsed
 
 def _get_required_string(parsed, flags):
     "Gets the required string and related info of a parsed pattern."
