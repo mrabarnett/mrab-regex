@@ -4524,6 +4524,17 @@ thing
         self.assertEqual(regex.findall(r'a|(?i:\{x)', 'A a {X {x'), ['a', '{X', '{x'])
         self.assertEqual(regex.findall('(?i)\u212A|\\{\\*', 'k K \u212A {*'), ['k', 'K', '\u212A', '{*'])
 
+        # SEGV when a group in a fuzzy section that itself calls a group is called from outside the fuzzy section
+        self.assertEqual(regex.search(r'(?:(?<p>\((?:[^()]|(?&p))*\))){e<=1}=(?&p)', '(a)=(b'), None)
+        self.assertEqual(regex.search(r'(?:(?<a>\d)(?<b>-(?&a))){e<=1} (?&b)', '1-2 -x'), None)
+        self.assertEqual(regex.search(r'(?:(?<a>\d)(?<b>-(?&a))){e<=1} (?&b)', '1-2 -3').span(), (0, 6))
+        self.assertEqual(regex.search(r'(?:(?<p>a(?&p)?b)){e<=1}c(?&p)', 'abcaabb').span(), (0, 7))
+        self.assertEqual(regex.search(r'(?:(?<p>a(?&p)?b)){e<=1}c(?&p)', 'abcaxbb'), None)
+        m = regex.search(r'(?r)(?:(?<p>a(?&p)?b)){e<=1}c(?&p)', 'axbcaabb')
+        self.assertEqual((m.span(), m.fuzzy_counts), ((1, 8), (1, 0, 0)))
+        m = regex.search(r'(?:(?<p>a(?R)?b)){s<=1}|c(?&p)', 'xxcaxb')
+        self.assertEqual((m.span(), m.fuzzy_counts), ((3, 5), (1, 0, 0)))
+
     def test_fuzzy_ext(self):
         self.assertEqual(bool(regex.fullmatch(r'(?r)(?:a){e<=1:[a-z]}', 'e')),
           True)
