@@ -1,3 +1,15 @@
+Version 2026.12.2:
+
+    PR 653: Git issue 634: regex.Scanner still ignores non-ASCII whitespace in VERSION0
+
+    PR 654: Git issue 425: Mixing named and numbered groups inside branch reset causes wrong matches
+
+    PR 655: Git issue 358: Explain how fuzzy_changes numbers deletions
+
+    PR 656: Fix SEGV calling a fuzzy-section group that itself calls a group
+
+    PR 657: Fix error when using DEBUG and UNICODE flags together with classes or boundaries
+
 Version 2026.11.30:
 
     Git issue 649: test_regex.py:4719: SyntaxWarning: "\." is an invalid escape sequence
