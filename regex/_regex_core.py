@@ -2033,7 +2033,7 @@ class ZeroWidthBase(RegexBase):
 
     def dump(self, indent, reverse):
         print("{}{} {}{}".format(INDENT * indent, self._op_name,
-          POS_TEXT[self.positive], ["", " ASCII"][self.encoding]))
+          POS_TEXT[self.positive], ["", " ASCII", " UNICODE"][self.encoding]))
 
     def max_width(self):
         return 0
@@ -3372,7 +3372,7 @@ class Property(RegexBase):
         name, value = prop[0], prop[1][self.value & 0xFFFF]
         print("{}PROPERTY {} {}:{}{}{}".format(INDENT * indent,
           POS_TEXT[self.positive], name, value, CASE_TEXT[self.case_flags],
-          ["", " ASCII"][self.encoding]))
+          ["", " ASCII", " UNICODE"][self.encoding]))
 
     def matches(self, ch):
         return _regex.has_property_value(self.value, ch) == self.positive
