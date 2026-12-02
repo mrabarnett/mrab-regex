@@ -653,6 +653,8 @@ So the actual string was:
 
   'anaconda foo bar'
 
+Each deleted character has its own position, which is its position in the string plus the number of deletions before it. That's why the two deletions above, which are both just before ``'oo'``, are at positions 10 and 11. It also means that a deletion can have the same position as an insertion or substitution that follows it.
+
 Named lists ``\L<name>`` (`Hg issue 11 <https://github.com/mrabarnett/mrab-regex/issues/11>`_)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

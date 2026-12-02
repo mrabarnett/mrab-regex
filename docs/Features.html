@@ -886,6 +886,7 @@ ul.auto-toc {
 <pre class="code python literal-block">
 <span class="literal string single">'anaconda foo bar'</span>
 </pre>
+<p>Each deleted character has its own position, which is its position in the string plus the number of deletions before it. That's why the two deletions above, which are both just before <tt class="docutils literal">'oo'</tt>, are at positions 10 and 11. It also means that a deletion can have the same position as an insertion or substitution that follows it.</p>
 </div>
 <div class="section" id="named-lists-l-name-hg-issue-11">
 <h2>Named lists <tt class="docutils literal">\L&lt;name&gt;</tt> (<a class="reference external" href="https://github.com/mrabarnett/mrab-regex/issues/11">Hg issue 11</a>)</h2>
