@@ -1661,6 +1661,16 @@ class RegexTests(unittest.TestCase):
         self.assertEqual(regex.match(r"(?|(?<a>a)(?<b>b)|(c)(?<a>d))(e)",
           "cde").capturesdict(), {"a": ["c", "d"], "b": []})
 
+        # Git issue 425: Mixing named and numbered groups inside a branch reset
+        self.assertEqual(regex.match(r"(?|(?<bug>xxx)(!)|(?<bug>BUG)(!))",
+          "BUG!").groups(), ("BUG", "!"))
+        self.assertEqual(regex.match(r"(?|(?<bug>xxx)(!)|(?<bug>BUG)(!))",
+          "BUG!").groupdict(), {"bug": "BUG"})
+        self.assertEqual(regex.match(r"(?|(?<a>x)(y)|(?<a>z)(w))",
+          "zw").groups(), ("z", "w"))
+        self.assertEqual(regex.match(r"(?|(?<n>x)(?|(a)|(b))|(?<n>y)(?|(a)|(b)))",
+          "yb").groups(), ("y", "b"))
+
     def test_set(self):
         self.assertEqual(regex.match(r"[a]", "a").span(), (0, 1))
         self.assertEqual(regex.match(r"(?i)[a]", "A").span(), (0, 1))
