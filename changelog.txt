@@ -1,3 +1,11 @@
+Version 2026.12.6:
+
+    PR 658: Clarify whitespace escaping in regex.escape
+
+    PR 659: Document Unicode word character matching
+
+    PR 660: Fix [^\d\D] and [^[^a][^b]] matching everything instead of nothing
+
 Version 2026.12.2:
 
     PR 653: Git issue 634: regex.Scanner still ignores non-ASCII whitespace in VERSION0

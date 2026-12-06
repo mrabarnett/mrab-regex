@@ -383,6 +383,21 @@ ul.auto-toc {
 <div class="section" id="unicode">
 <h1>Unicode</h1>
 <p>This module supports Unicode 18.0.0. Full Unicode case-folding is supported. The relevant Unicode definitions are at <a class="reference external" href="https://www.unicode.org/Public/18.0.0/">https://www.unicode.org/Public/18.0.0/</a> and <a class="reference external" href="https://www.unicode.org/reports/tr29/">https://www.unicode.org/reports/tr29/</a>.</p>
+<p>For <tt class="docutils literal">str</tt> patterns in Unicode mode, <tt class="docutils literal">regex</tt> uses the <tt class="docutils literal">word</tt> property
+from <a class="reference external" href="https://www.unicode.org/reports/tr18/#word">Unicode Technical Standard #18, Annex C</a>
+for <tt class="docutils literal">\w</tt>. Its digit component is <tt class="docutils literal">Decimal_Number</tt>. Python's <tt class="docutils literal">re</tt>
+matches characters for which <tt class="docutils literal">str.isalnum()</tt> is true, plus the underscore
+(<tt class="docutils literal">_</tt>). In <tt class="docutils literal">regex</tt>, the set of characters matched by <tt class="docutils literal">\w</tt> is independent
+of the <tt class="docutils literal">WORD</tt> flag, which selects the <a class="reference internal" href="#default-unicode-word-boundary">default Unicode word boundary</a> for
+<tt class="docutils literal">\b</tt> and <tt class="docutils literal">\B</tt>.</p>
+<pre class="code python literal-block">
+<span class="operator">&gt;&gt;&gt;</span> <span class="keyword namespace">import</span> <span class="name namespace">re</span><span class="whitespace">
+</span><span class="operator">&gt;&gt;&gt;</span> <span class="keyword namespace">import</span> <span class="name namespace">regex</span><span class="whitespace">
+</span><span class="operator">&gt;&gt;&gt;</span> <span class="name builtin">bool</span><span class="punctuation">(</span><span class="name">regex</span><span class="operator">.</span><span class="name">fullmatch</span><span class="punctuation">(</span><span class="literal string affix">r</span><span class="literal string double">&quot;\w&quot;</span><span class="punctuation">,</span> <span class="literal string double">&quot;²&quot;</span><span class="punctuation">))</span><span class="whitespace">
+</span><span class="keyword constant">False</span><span class="whitespace">
+</span><span class="operator">&gt;&gt;&gt;</span> <span class="name builtin">bool</span><span class="punctuation">(</span><span class="name">re</span><span class="operator">.</span><span class="name">fullmatch</span><span class="punctuation">(</span><span class="literal string affix">r</span><span class="literal string double">&quot;\w&quot;</span><span class="punctuation">,</span> <span class="literal string double">&quot;²&quot;</span><span class="punctuation">))</span><span class="whitespace">
+</span><span class="keyword constant">True</span>
+</pre>
 </div>
 <div class="section" id="flags">
 <h1>Flags</h1>
@@ -459,7 +474,7 @@ ul.auto-toc {
 <p>Groups with the same group name will have the same group number, and groups with a different group name will have a different group number.</p>
 <p>The same name can be used by more than one group, with later captures 'overwriting' earlier captures. All the captures of the group will be available from the <tt class="docutils literal">captures</tt> method of the match object.</p>
 <p>Group numbers will be reused across different branches of a branch reset, eg. <tt class="docutils literal"><span class="pre">(?|(first)|(second))</span></tt> has only group 1. If groups have different group names then they will, of course, have different group numbers, eg. <tt class="docutils literal"><span class="pre">(?|(?P&lt;foo&gt;first)|(?P&lt;bar&gt;second))</span></tt> has group 1 (&quot;foo&quot;) and group 2 (&quot;bar&quot;).</p>
-<p>In the regex <tt class="docutils literal"><span class="pre">(\s+)(?|(?P&lt;foo&gt;[A-Z]+)|(\w+)</span> <span class="pre">(?P&lt;foo&gt;[0-9]+)</span></tt> there are 2 groups:</p>
+<p>In the regex <tt class="docutils literal"><span class="pre">(\s+)(?|(?P&lt;foo&gt;[A-Z]+)|(\w+)</span> <span class="pre">(?P&lt;foo&gt;[0-9]+))</span></tt> there are 2 groups:</p>
 <ul class="simple">
 <li><tt class="docutils literal">(\s+)</tt> is group 1.</li>
 <li><tt class="docutils literal"><span class="pre">(?P&lt;foo&gt;[A-Z]+)</span></tt> is group 2, also called &quot;foo&quot;.</li>
@@ -969,22 +984,35 @@ ul.auto-toc {
 </div>
 <div class="section" id="regex-escape-issue-2650">
 <h2>regex.escape (<a class="reference external" href="https://bugs.python.org/issue2650">issue #2650</a>)</h2>
-<p>regex.escape has an additional keyword parameter <tt class="docutils literal">special_only</tt>. When True, only 'special' regex characters, such as '?', are escaped.</p>
+<p><tt class="docutils literal">regex.escape</tt> escapes text for use as a literal pattern. With
+<tt class="docutils literal">special_only=True</tt> (the default), it adds a backslash before regex metacharacters
+such as <tt class="docutils literal">?</tt> and before characters for which <tt class="docutils literal">str.isspace()</tt> is true. For
+<tt class="docutils literal">bytes</tt> input, the whitespace check uses the corresponding Latin-1 characters.
+For U+2028 (LINE SEPARATOR), <tt class="docutils literal">re.escape</tt> returns the original character
+and <tt class="docutils literal">regex.escape</tt> returns a backslash followed by that character.</p>
+<p>With <tt class="docutils literal">special_only=False</tt>, it escapes every character outside the ASCII
+letters and digits, subject to the <tt class="docutils literal">literal_spaces</tt> option.</p>
 <pre class="code python literal-block">
 <span class="operator">&gt;&gt;&gt;</span> <span class="name">regex</span><span class="operator">.</span><span class="name">escape</span><span class="punctuation">(</span><span class="literal string double">&quot;foo!?&quot;</span><span class="punctuation">,</span> <span class="name">special_only</span><span class="operator">=</span><span class="keyword constant">False</span><span class="punctuation">)</span><span class="whitespace">
 </span><span class="literal string single">'foo</span><span class="literal string escape">\\</span><span class="literal string single">!</span><span class="literal string escape">\\</span><span class="literal string single">?'</span><span class="whitespace">
 </span><span class="operator">&gt;&gt;&gt;</span> <span class="name">regex</span><span class="operator">.</span><span class="name">escape</span><span class="punctuation">(</span><span class="literal string double">&quot;foo!?&quot;</span><span class="punctuation">,</span> <span class="name">special_only</span><span class="operator">=</span><span class="keyword constant">True</span><span class="punctuation">)</span><span class="whitespace">
-</span><span class="literal string single">'foo!</span><span class="literal string escape">\\</span><span class="literal string single">?'</span>
+</span><span class="literal string single">'foo!</span><span class="literal string escape">\\</span><span class="literal string single">?'</span><span class="whitespace">
+</span><span class="operator">&gt;&gt;&gt;</span> <span class="name">regex</span><span class="operator">.</span><span class="name">escape</span><span class="punctuation">(</span><span class="literal string double">&quot;</span><span class="literal string escape">\u2028</span><span class="literal string double">&quot;</span><span class="punctuation">)</span> <span class="operator">==</span> <span class="literal string double">&quot;</span><span class="literal string escape">\\</span><span class="literal string double">&quot;</span> <span class="operator">+</span> <span class="literal string double">&quot;</span><span class="literal string escape">\u2028</span><span class="literal string double">&quot;</span><span class="whitespace">
+</span><span class="keyword constant">True</span>
 </pre>
 </div>
 <div class="section" id="regex-escape-hg-issue-249">
 <h2>regex.escape (<a class="reference external" href="https://github.com/mrabarnett/mrab-regex/issues/249">Hg issue 249</a>)</h2>
-<p>regex.escape has an additional keyword parameter <tt class="docutils literal">literal_spaces</tt>. When True, spaces are not escaped.</p>
+<p>With <tt class="docutils literal">literal_spaces=True</tt>, ordinary spaces (U+0020) are left unchanged.
+Tabs, newlines and other whitespace still get a backslash. Use the default
+<tt class="docutils literal">literal_spaces=False</tt> to preserve literal spaces in a <tt class="docutils literal">VERBOSE</tt> pattern.</p>
 <pre class="code python literal-block">
 <span class="operator">&gt;&gt;&gt;</span> <span class="name">regex</span><span class="operator">.</span><span class="name">escape</span><span class="punctuation">(</span><span class="literal string double">&quot;foo bar!?&quot;</span><span class="punctuation">,</span> <span class="name">literal_spaces</span><span class="operator">=</span><span class="keyword constant">False</span><span class="punctuation">)</span><span class="whitespace">
 </span><span class="literal string single">'foo</span><span class="literal string escape">\\</span><span class="literal string single"> bar!</span><span class="literal string escape">\\</span><span class="literal string single">?'</span><span class="whitespace">
 </span><span class="operator">&gt;&gt;&gt;</span> <span class="name">regex</span><span class="operator">.</span><span class="name">escape</span><span class="punctuation">(</span><span class="literal string double">&quot;foo bar!?&quot;</span><span class="punctuation">,</span> <span class="name">literal_spaces</span><span class="operator">=</span><span class="keyword constant">True</span><span class="punctuation">)</span><span class="whitespace">
-</span><span class="literal string single">'foo bar!</span><span class="literal string escape">\\</span><span class="literal string single">?'</span>
+</span><span class="literal string single">'foo bar!</span><span class="literal string escape">\\</span><span class="literal string single">?'</span><span class="whitespace">
+</span><span class="operator">&gt;&gt;&gt;</span> <span class="name">regex</span><span class="operator">.</span><span class="name">escape</span><span class="punctuation">(</span><span class="literal string double">&quot; </span><span class="literal string escape">\t</span><span class="literal string double">&quot;</span><span class="punctuation">,</span> <span class="name">literal_spaces</span><span class="operator">=</span><span class="keyword constant">True</span><span class="punctuation">)</span> <span class="operator">==</span> <span class="literal string double">&quot; &quot;</span> <span class="operator">+</span> <span class="literal string double">&quot;</span><span class="literal string escape">\\</span><span class="literal string double">&quot;</span> <span class="operator">+</span> <span class="literal string double">&quot;</span><span class="literal string escape">\t</span><span class="literal string double">&quot;</span><span class="whitespace">
+</span><span class="keyword constant">True</span>
 </pre>
 </div>
 <div class="section" id="repeated-captures-issue-7132">
