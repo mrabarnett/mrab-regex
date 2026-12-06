@@ -23,6 +23,23 @@ Unicode
 
 This module supports Unicode 18.0.0. Full Unicode case-folding is supported. The relevant Unicode definitions are at https://www.unicode.org/Public/18.0.0/ and https://www.unicode.org/reports/tr29/.
 
+For ``str`` patterns in Unicode mode, ``regex`` uses the ``word`` property
+from `Unicode Technical Standard #18, Annex C <https://www.unicode.org/reports/tr18/#word>`_
+for ``\w``. Its digit component is ``Decimal_Number``. Python's ``re``
+matches characters for which ``str.isalnum()`` is true, plus the underscore
+(``_``). In ``regex``, the set of characters matched by ``\w`` is independent
+of the ``WORD`` flag, which selects the `default Unicode word boundary`_ for
+``\b`` and ``\B``.
+
+.. sourcecode:: python
+
+  >>> import re
+  >>> import regex
+  >>> bool(regex.fullmatch(r"\w", "²"))
+  False
+  >>> bool(re.fullmatch(r"\w", "²"))
+  True
+
 Flags
 -----
 
