@@ -4535,6 +4535,19 @@ thing
         m = regex.search(r'(?:(?<p>a(?R)?b)){s<=1}|c(?&p)', 'xxcaxb')
         self.assertEqual((m.span(), m.fuzzy_counts), ((3, 5), (1, 0, 0)))
 
+        # A negated set that covers every character matched every character
+        self.assertEqual(regex.findall(r'[^\d\D]', 'a1 '), [])
+        self.assertEqual(regex.findall(r'[^\w\W]', 'a1 '), [])
+        self.assertEqual(regex.findall(r'[^\s\S]', 'a1 '), [])
+        self.assertEqual(regex.findall(r'[^\p{L}\P{L}]', 'a1 '), [])
+        self.assertEqual(regex.findall(r'(?i)[^\d\D]', 'a1 '), [])
+        self.assertEqual(regex.findall(r'(?V1)[^[\d\D]a]', 'a1 '), [])
+        self.assertEqual(regex.findall(r'(?V1)[^[^a][^b]]', 'ab1'), [])
+        self.assertEqual(regex.findall(r'(?V1)[^[^a][^b]||\d]', 'ab1'), [])
+        self.assertEqual(regex.findall(r'(?V1)[^[^a]b]', 'ab1'), ['a'])
+        self.assertEqual(regex.findall(r'[\d\D]', 'a1'), ['a', '1'])
+        self.assertEqual(regex.findall(r'(?V1)[[^a][^b]]', 'ab'), ['a', 'b'])
+
     def test_fuzzy_ext(self):
         self.assertEqual(bool(regex.fullmatch(r'(?r)(?:a){e<=1:[a-z]}', 'e')),
           True)

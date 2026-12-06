@@ -3962,7 +3962,7 @@ class SetUnion(SetBase):
             if isinstance(m, SetUnion) and m.positive:
                 # Union in union.
                 items.extend(m.items)
-            elif isinstance(m, AnyAll):
+            elif isinstance(m, AnyAll) and self.positive:
                 return AnyAll()
             else:
                 items.append(m)
@@ -3977,10 +3977,14 @@ class SetUnion(SetBase):
             elif isinstance(m, Character) and not m.positive:
                 nonmatch_characters.add(m.value)
 
-        if properties[0] & properties[1]:
-            return AnyAll()
-        if len(nonmatch_characters) > 1:
-            return AnyAll()
+        # The union covers every character if it contains a property and
+        # its complement, or 2 different non-matching characters. A negated
+        # set then matches nothing, so leave it for the matcher.
+        if self.positive:
+            if properties[0] & properties[1]:
+                return AnyAll()
+            if len(nonmatch_characters) > 1:
+                return AnyAll()
 
         if len(items) == 1:
             i = items[0]
@@ -4016,8 +4020,13 @@ class SetUnion(SetBase):
                 flags |= POSITIVE_OP
             if len(values) == 1:
                 code.append((OP.CHARACTER, flags, values[0]))
-            else:
+            elif positive:
                 code.append((OP.STRING, flags, len(values)) + tuple(values))
+            else:
+                # A non-matching STRING member means 'none of these
+                # characters', not the union of the negations.
+                for value in values:
+                    code.append((OP.CHARACTER, flags, value))
 
         for m in others:
             code.extend(m.compile())
