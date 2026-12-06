@@ -764,7 +764,15 @@ Examples:
 regex.escape (`issue #2650 <https://bugs.python.org/issue2650>`_)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-regex.escape has an additional keyword parameter ``special_only``. When True, only 'special' regex characters, such as '?', are escaped.
+``regex.escape`` escapes text for use as a literal pattern. With
+``special_only=True`` (the default), it adds a backslash before regex metacharacters
+such as ``?`` and before characters for which ``str.isspace()`` is true. For
+``bytes`` input, the whitespace check uses the corresponding Latin-1 characters.
+For U+2028 (LINE SEPARATOR), ``re.escape`` returns the original character
+and ``regex.escape`` returns a backslash followed by that character.
+
+With ``special_only=False``, it escapes every character outside the ASCII
+letters and digits, subject to the ``literal_spaces`` option.
 
 .. sourcecode:: python
 
@@ -772,11 +780,15 @@ regex.escape has an additional keyword parameter ``special_only``. When True, on
   'foo\\!\\?'
   >>> regex.escape("foo!?", special_only=True)
   'foo!\\?'
+  >>> regex.escape("\u2028") == "\\" + "\u2028"
+  True
 
 regex.escape (`Hg issue 249 <https://github.com/mrabarnett/mrab-regex/issues/249>`_)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-regex.escape has an additional keyword parameter ``literal_spaces``. When True, spaces are not escaped.
+With ``literal_spaces=True``, ordinary spaces (U+0020) are left unchanged.
+Tabs, newlines and other whitespace still get a backslash. Use the default
+``literal_spaces=False`` to preserve literal spaces in a ``VERBOSE`` pattern.
 
 .. sourcecode:: python
 
@@ -784,6 +796,8 @@ regex.escape has an additional keyword parameter ``literal_spaces``. When True, 
   'foo\\ bar!\\?'
   >>> regex.escape("foo bar!?", literal_spaces=True)
   'foo bar!\\?'
+  >>> regex.escape(" \t", literal_spaces=True) == " " + "\\" + "\t"
+  True
 
 Repeated captures (`issue #7132 <https://bugs.python.org/issue7132>`_)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
