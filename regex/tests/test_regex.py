@@ -3131,6 +3131,28 @@ xyzabc
         self.assertEqual(regex.match(r'[a-z]*4R$', '4a', partial=True), None)
         self.assertEqual(regex.match(r'[a-z]*4R$', 'a44', partial=True), None)
 
+        # Git issue 661: Partial match inside lookaround or conditional leaves state->slice_start = 0, corrupting Match.pos and reverse Match.span()
+        m = regex.compile(r"(?r)(?<=ab)x").search("bx", 1, 2, partial=True)
+        self.assertEqual((m.pos, m.endpos), (1, 2))
+        self.assertEqual(m.span(), (1, 2))
+        self.assertEqual(m.group(0), 'x')
+
+        m = regex.compile(r"(?=ab)a").search("xa", 1, 2, partial=True)
+        self.assertEqual((m.pos, m.endpos), (1, 2))
+        self.assertEqual(m.span(), (1, 2))
+        self.assertEqual(m.group(0), 'a')
+
+        m = regex.compile(r"(?(?=ab)a|c)").search("xa", 1, 2, partial=True)
+        self.assertEqual((m.pos, m.endpos), (1, 2))
+        self.assertEqual(m.span(), (1, 2))
+        self.assertEqual(m.group(0), 'a')
+
+        # This one is problematic. It's unclear what the behaviour should be.
+        # m = regex.compile(r"(?r)(?(?<=ab)x|c)").search("bx", 1, 2, partial=True)
+        # self.assertEqual((m.pos, m.endpos), (1, 1))
+        # self.assertEqual(m.span(), (1, 1))
+        # self.assertEqual(m.group(0), '')
+
     def test_hg_bugs(self):
         # Hg issue 28: regex.compile("(?>b)") causes "TypeError: 'Character'
         # object is not subscriptable"

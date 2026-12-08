@@ -18260,9 +18260,21 @@ Py_LOCAL_INLINE(int) do_match(RE_State* state, bool search) {
         state->partial_side = partial_side;
 
         if (status == RE_ERROR_FAILURE) {
+            Py_ssize_t slice_start;
+            Py_ssize_t slice_end;
+
             /* Fall back to the partial match as originally requested. */
             state->text_pos = text_pos;
+
+            /* Save the current slice boundaries because a partial match may change them. */
+            slice_start = state->slice_start;
+            slice_end = state->slice_end;
+
             status = do_match_2(state, search);
+
+            /* Restore the original slice boundaries. */
+            state->slice_start = slice_start;
+            state->slice_end = slice_end;
         }
     }
 
