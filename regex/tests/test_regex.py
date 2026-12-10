@@ -3153,6 +3153,24 @@ xyzabc
         # self.assertEqual(m.span(), (1, 1))
         # self.assertEqual(m.group(0), '')
 
+        # A greedy single-character repeat followed by a full-case-folded
+        # string assumed that the text matched by the string was as long as
+        # the folded string, so it hung when it was shorter, e.g. "\xDF"
+        # matching "ss".
+        self.assertEqual(regex.search(r'(?if).+ss', 'a\xDFb').span(), (0, 2))
+        self.assertEqual(regex.search(r'(?if).+ss', 'a\xDF').span(), (0, 2))
+        self.assertEqual(regex.search(r'(?if).*ss', '\xDFb').span(), (0, 1))
+        self.assertEqual(regex.search(r'(?if)[^x]+ss', 'a\xDFb').span(), (0,
+          2))
+        self.assertEqual(regex.search(r'(?if).+st', 'a\uFB06b').span(), (0,
+          2))
+        self.assertEqual(regex.search(r'(?if)\w{2,}ss', 'cb\xDFa').span(), (0,
+          3))
+        self.assertEqual(regex.search(r'(?if).+ss', 'a\xDFssb').span(), (0,
+          4))
+        self.assertEqual(regex.search(r'(?ifr)ss.+', 'b\xDFa').span(), (1, 3))
+        self.assertEqual(regex.search(r'(?ifr)ss.+', '\xDFa').span(), (0, 2))
+
     def test_hg_bugs(self):
         # Hg issue 28: regex.compile("(?>b)") causes "TypeError: 'Character'
         # object is not subscriptable"

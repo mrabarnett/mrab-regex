@@ -16175,29 +16175,39 @@ backtrack:
                         folded_length += full_case_fold(locale_info,
                           test->values[i], folded);
 
-                    /* The tail is a string. We don't want to go off the end of
-                     * the slice.
-                     */
-                    pos = min_ssize_t(pos - 1, state->slice_end -
-                      folded_length);
+                    --pos;
 
                     for (;;) {
                         Py_ssize_t found;
                         Py_ssize_t new_pos;
+                        Py_ssize_t end;
                         bool is_partial;
 
                         if (pos < limit)
                             break;
 
-                        found = string_search_fld_rev(state, test, pos +
-                          folded_length, limit, &new_pos, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
+                        /* The matched text can be shorter than the folded
+                         * string (e.g. "\xDF" matches "ss"), so a match that
+                         * ends at pos + folded_length might start after pos.
+                         * The match starts at new_pos, not at found -
+                         * folded_length.
+                         */
+                        end = min_ssize_t(pos + folded_length,
+                          state->slice_end);
+
+                        do {
+                            found = string_search_fld_rev(state, test, end,
+                              limit, &new_pos, &is_partial);
+                            if (is_partial)
+                                return RE_ERROR_PARTIAL;
+
+                            end = found - 1;
+                        } while (found >= 0 && new_pos > pos);
 
                         if (found < 0)
                             break;
 
-                        pos = found - folded_length;
+                        pos = new_pos;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
@@ -16224,29 +16234,39 @@ backtrack:
                         folded_length += full_case_fold(locale_info,
                           test->values[i], folded);
 
-                    /* The tail is a string. We don't want to go off the end of
-                     * the slice.
-                     */
-                    pos = max_ssize_t(pos + 1, state->slice_start +
-                      folded_length);
+                    ++pos;
 
                     for (;;) {
                         Py_ssize_t found;
                         Py_ssize_t new_pos;
+                        Py_ssize_t start;
                         bool is_partial;
 
                         if (pos > limit)
                             break;
 
-                        found = string_search_fld(state, test, pos -
-                          folded_length, limit, &new_pos, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
+                        /* The matched text can be shorter than the folded
+                         * string (e.g. "\xDF" matches "ss"), so a match that
+                         * starts at pos - folded_length might end before pos.
+                         * The match ends at new_pos, not at found +
+                         * folded_length.
+                         */
+                        start = max_ssize_t(pos - folded_length,
+                          state->slice_start);
+
+                        do {
+                            found = string_search_fld(state, test, start,
+                              limit, &new_pos, &is_partial);
+                            if (is_partial)
+                                return RE_ERROR_PARTIAL;
+
+                            start = found + 1;
+                        } while (found >= 0 && new_pos < pos);
 
                         if (found < 0)
                             break;
 
-                        pos = found + folded_length;
+                        pos = new_pos;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
