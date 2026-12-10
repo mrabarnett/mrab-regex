@@ -10378,8 +10378,10 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_item(RE_State* state, uint8_t op, bool
 
     /* bstack: - */
 
-    if (data.fuzzy_type >= 0)
+    if (data.fuzzy_type >= 0) {
         --fuzzy_counts[data.fuzzy_type];
+        --state->capture_change;
+    }
 
     /* Permit insertion except initially when searching (it's better just to
      * start searching one character later).
@@ -10485,6 +10487,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_insert(RE_State* state, RE_Node** node) {
         while (count > 0) {
             unrecord_fuzzy(state);
             --state->fuzzy_counts[RE_FUZZY_INS];
+            --state->capture_change;
             --count;
         }
 
@@ -10614,6 +10617,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_string(RE_State* state, uint8_t op,
     data.new_string_pos = *string_pos;
 
     --fuzzy_counts[data.fuzzy_type];
+    --state->capture_change;
 
     /* Permit insertion except initially when searching (it's better just to
      * start searching one character later).
@@ -10843,6 +10847,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_string_fld(RE_State* state, uint8_t op,
     data.new_folded_pos = curr_folded_pos;
 
     --fuzzy_counts[data.fuzzy_type];
+    --state->capture_change;
 
     /* Permit insertion except initially when searching (it's better just to
      * start searching one character later).
@@ -11103,6 +11108,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_group_fld(RE_State* state, uint8_t op,
     data.new_gfolded_pos = new_gfolded_pos;
 
     --fuzzy_counts[data.fuzzy_type];
+    --state->capture_change;
 
     /* Permit insertion except initially when searching (it's better just to
      * start searching one character later).

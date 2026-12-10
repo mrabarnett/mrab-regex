@@ -4557,6 +4557,21 @@ thing
         m = regex.search(r'(?:(?<p>a(?R)?b)){s<=1}|c(?&p)', 'xxcaxb')
         self.assertEqual((m.span(), m.fuzzy_counts), ((3, 5), (1, 0, 0)))
 
+        # A repeated body that can match an empty string used to repeat
+        # indefinitely (until MemoryError) when a fuzzy error inside it was
+        # tried and then backtracked.
+        self.assertEqual(regex.fullmatch(r'(?:(?:a?)+){e<=1}', 'bb'), None)
+        self.assertEqual(regex.fullmatch(r'(?:(?:a?)+?){e<=1}', 'bb'), None)
+        self.assertEqual(regex.fullmatch(r'(?:(?:a|)+){e<=1}', 'bb'), None)
+        self.assertEqual(regex.fullmatch(r'(?:(?:a?)*){d<=1}', 'bb'), None)
+        self.assertEqual(regex.fullmatch(r'(?:(?:a?)+){e<=2}', 'bbb'), None)
+        m = regex.fullmatch(r'(?:(?:a?)+){i<=1}', 'b')
+        self.assertEqual((m.span(), m.fuzzy_counts), ((0, 1), (0, 1, 0)))
+        m = regex.fullmatch(r'(?:(?:a?)+){e<=2}', 'bb')
+        self.assertEqual((m.span(), m.fuzzy_counts), ((0, 2), (2, 0, 0)))
+        m = regex.search(r'(?:(?:a?)+){i<=1}x', 'bbxb')
+        self.assertEqual((m.span(), m.fuzzy_counts), ((1, 3), (0, 1, 0)))
+
         # A negated set that covers every character matched every character
         self.assertEqual(regex.findall(r'[^\d\D]', 'a1 '), [])
         self.assertEqual(regex.findall(r'[^\w\W]', 'a1 '), [])
