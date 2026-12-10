@@ -9137,6 +9137,11 @@ again:
 
                 status = try_match(state, &test->next_1, new_pos,
                   new_position);
+                if (status == RE_ERROR_PARTIAL) {
+                    new_position->node = node;
+                    new_position->text_pos = start_pos;
+                    return status;
+                }
                 if (status < 0)
                     return status;
 
@@ -9190,6 +9195,11 @@ again:
 
                 status = try_match(state, &test->next_1, new_pos,
                   new_position);
+                if (status == RE_ERROR_PARTIAL) {
+                    new_position->node = node;
+                    new_position->text_pos = start_pos;
+                    return status;
+                }
                 if (status < 0)
                     return status;
 
@@ -9319,7 +9329,13 @@ again:
 
                 goto again;
             }
-        }
+        } else {
+            /* We can't look further ahead, so start matching at this node.
+             * 'new_position' must always be set before returning success.
+             */
+            new_position->node = node;
+            new_position->text_pos = start_pos;
+         }
     } else {
         new_position->node = node;
         new_position->text_pos = start_pos;

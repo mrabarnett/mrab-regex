@@ -3171,6 +3171,19 @@ xyzabc
         self.assertEqual(regex.search(r'(?ifr)ss.+', 'b\xDFa').span(), (1, 3))
         self.assertEqual(regex.search(r'(?ifr)ss.+', '\xDFa').span(), (0, 2))
 
+        # search_start() could return without setting the start position when
+        # it couldn't look ahead past the end of the slice, or when the
+        # look-ahead for a full-case-folded string was partial. The match then
+        # started at an uninitialised position (crash or garbage span).
+        m = regex.search(r'(?ifr)F(?s:.){2,}', '', partial=True)
+        self.assertEqual((m.span(), m.partial), ((0, 0), True))
+        m = regex.search(r'(?s).{2,}', '', partial=True)
+        self.assertEqual((m.span(), m.partial), ((0, 0), True))
+        m = regex.search(r'(?if)ff(.{2,4})sst\xDFs', '\u02BCS\uFB00', pos=2,
+          endpos=3, partial=True)
+        self.assertEqual((m.span(), m.partial), ((2, 3), True))
+        self.assertEqual(regex.search(r'(?sr)(?:ab){e<=1}.', ''), None)
+
     def test_hg_bugs(self):
         # Hg issue 28: regex.compile("(?>b)") causes "TypeError: 'Character'
         # object is not subscriptable"
