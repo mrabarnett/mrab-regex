@@ -23367,6 +23367,62 @@ static PyTypeObject Pattern_Type = {
     sizeof(PatternObject)
 };
 
+/* Equal patterns must have the same source, flags and compiled program. The
+ * program captures matching choices that the public named-lists mapping does
+ * not, including the order of alternatives in a fuzzy match. */
+static PyObject* pattern_key(PatternObject* self) {
+    PyObject* source;
+
+    if (PyUnicode_Check(self->pattern))
+        source = PyUnicode_FromObject(self->pattern);
+    else if (PyBytes_Check(self->pattern))
+        source = PyBytes_FromObject(self->pattern);
+    else
+        source = Py_NewRef(self->pattern); /* Scanner patterns have no source. */
+    if (!source)
+        return NULL;
+
+    return Py_BuildValue("NnO", source, self->flags, self->packed_code_list);
+}
+
+static PyObject* pattern_richcompare(PyObject* left, PyObject* right, int op) {
+    PatternObject* a;
+    PatternObject* b;
+    PyObject* a_key;
+    PyObject* b_key;
+    PyObject* result;
+
+    if (Py_TYPE(left) != Py_TYPE(right) || (op != Py_EQ && op != Py_NE))
+        Py_RETURN_NOTIMPLEMENTED;
+
+    a = (PatternObject*)left;
+    b = (PatternObject*)right;
+    if (a->locale_info && b->locale_info && memcmp(a->locale_info,
+      b->locale_info, sizeof(RE_LocaleInfo)) != 0)
+        return PyBool_FromLong(op == Py_NE);
+
+    a_key = pattern_key(a);
+    if (!a_key)
+        return NULL;
+    b_key = pattern_key(b);
+    result = b_key ? PyObject_RichCompare(a_key, b_key, op) : NULL;
+    Py_DECREF(a_key);
+    Py_XDECREF(b_key);
+    return result;
+}
+
+static Py_hash_t pattern_hash(PyObject* self) {
+    PyObject* key;
+    Py_hash_t hash;
+
+    key = pattern_key((PatternObject*)self);
+    if (!key)
+        return -1;
+    hash = PyObject_Hash(key);
+    Py_DECREF(key);
+    return hash;
+}
+
 /* Building the nodes is made simpler by allowing branches to have a single
  * exit. These need to be removed.
  */
@@ -26850,6 +26906,8 @@ PyMODINIT_FUNC PyInit__regex(void) {
     /* Initialise Pattern_Type. */
     Pattern_Type.tp_dealloc = pattern_dealloc;
     Pattern_Type.tp_repr = pattern_repr;
+    Pattern_Type.tp_hash = pattern_hash;
+    Pattern_Type.tp_richcompare = pattern_richcompare;
     Pattern_Type.tp_flags = Py_TPFLAGS_DEFAULT;
     Pattern_Type.tp_doc = pattern_doc;
     Pattern_Type.tp_weaklistoffset = offsetof(PatternObject, weakreflist);
