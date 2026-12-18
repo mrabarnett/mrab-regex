@@ -23521,16 +23521,16 @@ Py_LOCAL_INLINE(bool) add_repeat_guards(PatternObject* pattern, RE_Node*
                     node->status |= RE_STATUS_VISITED_AG | max_status_3(result,
                       branch_1_result, branch_2_result);
                 } else {
-                                        if (!CheckStack_push(&stack, node, result))
-                                                goto error;
-                    if (!visited_branch_2)
-                                                if (!CheckStack_push(&stack, branch_2,
-                                                    RE_STATUS_NEITHER))
-                                                        goto error;
-                    if (!visited_branch_1)
-                                                if (!CheckStack_push(&stack, branch_1,
-                                                    RE_STATUS_NEITHER))
-                                                        goto error;
+                    if (!CheckStack_push(&stack, node, result))
+                        goto error;
+                    if (!visited_branch_2) {
+                        if (!CheckStack_push(&stack, branch_2, RE_STATUS_NEITHER))
+                            goto error;
+                    }
+                    if (!visited_branch_1) {
+                        if (!CheckStack_push(&stack, branch_1, RE_STATUS_NEITHER))
+                            goto error;
+                    }
                 }
                 break;
             }
@@ -23776,53 +23776,129 @@ Py_LOCAL_INLINE(bool) add_index(RE_Node* node, size_t offset, size_t index) {
     return true;
 }
 
+/* Stores a stack of pending nodes. */
+typedef struct {
+    RE_Node **nodes;
+    size_t capacity;
+    size_t count;
+} PendingNodes;
+
+/* Initialises a pending nodes stack. */
+Py_LOCAL_INLINE(void) PendingNodes_init(PendingNodes* pending_nodes) {
+    pending_nodes->nodes = NULL;
+    pending_nodes->capacity = 0;
+    pending_nodes->count = 0;
+}
+
+/* Finalises a pending nodes stack. */
+Py_LOCAL_INLINE(void) PendingNodes_fini(PendingNodes* pending_nodes) {
+    re_dealloc(pending_nodes->nodes);
+    pending_nodes->nodes = NULL;
+    pending_nodes->capacity = 0;
+    pending_nodes->count = 0;
+}
+
+/* Pushes a node onto the pending nodes stack. */
+Py_LOCAL_INLINE(bool) PendingNodes_push(PendingNodes* pending_nodes, RE_Node* node) {
+    if (!node)
+        return true;
+
+    if (pending_nodes->count >= pending_nodes->capacity) {
+        size_t new_capacity;
+        RE_Node** new_nodes;
+
+        new_capacity = pending_nodes->capacity == 0 ? 4 : pending_nodes->capacity * 2;
+
+        new_nodes = re_realloc(pending_nodes->nodes, new_capacity * sizeof(RE_Node*));
+        if (!new_nodes)
+            return false;
+
+        pending_nodes->nodes = new_nodes;
+        pending_nodes->capacity = new_capacity;
+    }
+
+    pending_nodes->nodes[pending_nodes->count++] = node;
+    return true;
+}
+
+/* Pops a node from a pending nodes stack. */
+Py_LOCAL_INLINE(RE_Node*) PendingNodes_pop(PendingNodes* pending_nodes) {
+    if (pending_nodes->count == 0)
+        return NULL;
+
+    return pending_nodes->nodes[--pending_nodes->count];
+}
+
 /* Records the index of every repeat and fuzzy section within atomic
  * subpatterns and lookarounds.
  */
 Py_LOCAL_INLINE(bool) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
-  parent_node, size_t offset, size_t repeat_count, RE_Node* node) {
-    while (node) {
-        if (node->status & RE_STATUS_VISITED_REP)
-            return true;
+  parent_node, size_t offset, size_t repeat_count, RE_Node* node, Py_ssize_t timeout_ticks) {
+    PendingNodes pending_nodes;
+    uint16_t check_count;
+    clock_t start_time;
+
+    PendingNodes_init(&pending_nodes);
+    check_count = 0;
+    start_time = clock();
+
+    for (;;) {
+        if (check_count++ == 0) {
+            if (PyErr_CheckSignals()) {
+                set_error(RE_ERROR_CANCELLED, NULL);
+                goto error;
+            }
+
+            if (clock() - start_time >= timeout_ticks) {
+                set_error(RE_ERROR_TIMED_OUT, NULL);
+                goto error;
+            }
+        }
+
+        if (!node || node->status & RE_STATUS_VISITED_REP) {
+            node = PendingNodes_pop(&pending_nodes);
+            if (!node)
+                break;
+            continue;
+        }
 
         node->status |= RE_STATUS_VISITED_REP;
 
         switch (node->op) {
         case RE_OP_BRANCH:
         case RE_OP_GROUP_EXISTS:
-            if (!record_subpattern_repeats_and_fuzzy_sections(parent_node,
-              offset, repeat_count, node->next_1.node))
-                return false;
-            node = node->nonstring.next_2.node;
+            if (!PendingNodes_push(&pending_nodes, node->nonstring.next_2.node))
+                goto error;
+            node = node->next_1.node;
             break;
         case RE_OP_END_FUZZY:
             node = node->next_1.node;
             break;
         case RE_OP_END_GREEDY_REPEAT:
         case RE_OP_END_LAZY_REPEAT:
-            return true;
+            node = PendingNodes_pop(&pending_nodes);
+            break;
         case RE_OP_FUZZY:
             /* Record the fuzzy index. */
             if (!add_index(parent_node, offset, repeat_count +
               node->values[0]))
-                return false;
+                goto error;
             node = node->next_1.node;
             break;
         case RE_OP_GREEDY_REPEAT:
         case RE_OP_LAZY_REPEAT:
             /* Record the repeat index. */
             if (!add_index(parent_node, offset, node->values[0]))
-                return false;
-            if (!record_subpattern_repeats_and_fuzzy_sections(parent_node,
-              offset, repeat_count, node->next_1.node))
-                return false;
-            node = node->nonstring.next_2.node;
+                goto error;
+            if (!PendingNodes_push(&pending_nodes, node->nonstring.next_2.node))
+                goto error;
+            node = node->next_1.node;
             break;
         case RE_OP_GREEDY_REPEAT_ONE:
         case RE_OP_LAZY_REPEAT_ONE:
             /* Record the repeat index. */
             if (!add_index(parent_node, offset, node->values[0]))
-                return false;
+                goto error;
             node = node->next_1.node;
             break;
         default:
@@ -23831,7 +23907,12 @@ Py_LOCAL_INLINE(bool) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
         }
     }
 
+    PendingNodes_fini(&pending_nodes);
     return true;
+
+error:
+    PendingNodes_fini(&pending_nodes);
+    return false;
 }
 
 /* Initialises a node stack. */
@@ -24094,7 +24175,7 @@ Py_LOCAL_INLINE(void) set_test_nodes(PatternObject* pattern) {
 }
 
 /* Optimises the pattern. */
-Py_LOCAL_INLINE(bool) optimise_pattern(PatternObject* pattern) {
+Py_LOCAL_INLINE(bool) optimise_pattern(PatternObject* pattern, clock_t timeout_ticks) {
     size_t i;
 
     /* Building the nodes is made simpler by allowing branches to have a single
@@ -24112,7 +24193,7 @@ Py_LOCAL_INLINE(bool) optimise_pattern(PatternObject* pattern) {
      * and lookaround nodes.
      */
     if (!record_subpattern_repeats_and_fuzzy_sections(NULL, 0,
-      pattern->repeat_count, pattern->start_node))
+      pattern->repeat_count, pattern->start_node, timeout_ticks))
         return false;
 
     for (i = 0; i < pattern->call_ref_info_count; i++) {
@@ -24120,7 +24201,7 @@ Py_LOCAL_INLINE(bool) optimise_pattern(PatternObject* pattern) {
 
         node = pattern->call_ref_info[i].node;
         if (!record_subpattern_repeats_and_fuzzy_sections(NULL, 0,
-          pattern->repeat_count, node))
+          pattern->repeat_count, node, timeout_ticks))
             return false;
     }
 
@@ -25990,7 +26071,7 @@ Py_LOCAL_INLINE(int) build_sequence(RE_CompileArgs* args) {
  * compilation and stored in the PatternObject.
  */
 Py_LOCAL_INLINE(bool) compile_to_nodes(RE_CODE* code, RE_CODE* end_code,
-  PatternObject* pattern) {
+  PatternObject* pattern, Py_ssize_t timeout_ticks) {
     RE_CompileArgs args;
     int status;
 
@@ -26026,7 +26107,7 @@ Py_LOCAL_INLINE(bool) compile_to_nodes(RE_CODE* code, RE_CODE* end_code,
     pattern->visible_capture_count = args.visible_capture_count;
 
     /* Optimise the pattern. */
-    if (!optimise_pattern(pattern))
+    if (!optimise_pattern(pattern, timeout_ticks))
         return false;
 
     pattern->start_test = locate_test_start(pattern->start_node);
@@ -26164,6 +26245,8 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     PyObject* required_chars;
     Py_ssize_t req_flags;
     size_t public_group_count;
+    PyObject* timeout = Py_None;
+    Py_ssize_t timeout_ticks;
     bool unpacked;
     Py_ssize_t code_len;
     RE_CODE* code;
@@ -26177,10 +26260,26 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     bool ascii;
     bool ok;
 
-    if (!PyArg_ParseTuple(args, "OnOOOOOnOnn:re_compile", &pattern, &flags,
+    if (!PyArg_ParseTuple(args, "OnOOOOOnOnn|O:re_compile", &pattern, &flags,
       &code_list, &groupindex, &indexgroup, &named_lists, &named_list_indexes,
-      &req_offset, &required_chars, &req_flags, &public_group_count))
+      &req_offset, &required_chars, &req_flags, &public_group_count, &timeout))
         return NULL;
+
+    if (timeout == Py_None)
+        timeout_ticks = PY_SSIZE_T_MAX;
+    else {
+        double value;
+
+        value = PyFloat_AsDouble(timeout);
+        if (value == -1.0 && PyErr_Occurred()) {
+            PyErr_SetString(PyExc_ValueError, "invalid timeout");
+            return NULL;
+        }
+
+        timeout_ticks = (Py_ssize_t)(value * CLOCKS_PER_SEC);
+        if (timeout_ticks < 0)
+            timeout_ticks = 0;
+    }
 
     /* If it came from a pickled source, code_list will be a packed code list
      * in a bytestring.
@@ -26320,7 +26419,7 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
         self->encoding = &ascii_encoding;
 
     /* Compile the regular expression code to nodes. */
-    ok = compile_to_nodes(code, code + code_len, self);
+    ok = compile_to_nodes(code, code + code_len, self, timeout_ticks);
 
     /* We no longer need the regular expression code. */
     re_dealloc(code);

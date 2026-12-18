@@ -1,3 +1,15 @@
+ Version 2026.12.18:
+
+    Git issue 668: `regex.compile()` segfaults when a group with `|` is repeated many times
+
+ Version 2026.12.10:
+
+    PR 662: Fix runaway fuzzy repeat of a body that can match an empty string
+
+    PR 663: Fix hang when a repeat is followed by a full-case-folded string
+
+    Uninitialised start position in search_start() (crash / stack value in Match.span())
+
 Version 2026.12.6:
 
     PR 658: Clarify whitespace escaping in regex.escape

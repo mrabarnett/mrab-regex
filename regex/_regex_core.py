@@ -4555,7 +4555,7 @@ def _get_required_string(parsed, flags):
     return req_offset, req_chars, req_flags
 
 class Scanner:
-    def __init__(self, lexicon, flags=0):
+    def __init__(self, lexicon, flags=0, timeout=None):
         self.lexicon = lexicon
 
         # Combine phrases into a compound pattern.
@@ -4627,7 +4627,7 @@ class Scanner:
         # PatternObject.
         self.scanner = _regex.compile(None, (flags & GLOBAL_FLAGS) | version,
           code, {}, {}, {}, [], req_offset, req_chars, req_flags,
-          len(patterns))
+          len(patterns), timeout)
 
     def scan(self, string):
         result = []

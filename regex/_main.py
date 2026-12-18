@@ -246,7 +246,7 @@ __all__ = ["cache_all", "compile", "DEFAULT_VERSION", "escape", "findall",
   "VERSION1", "X", "VERBOSE", "W", "WORD", "error", "Regex", "__version__",
   "__doc__", "RegexFlag"]
 
-__version__ = "2026.12.10"
+__version__ = "2026.12.18"
 
 # --------------------------------------------------------------------
 # Public interface.
@@ -255,28 +255,28 @@ def match(pattern, string, flags=0, pos=None, endpos=None, partial=False,
   concurrent=None, timeout=None, ignore_unused=False, **kwargs):
     """Try to apply the pattern at the start of the string, returning a match
     object, or None if no match was found."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.match(string, pos, endpos, concurrent, partial, timeout)
 
 def prefixmatch(pattern, string, flags=0, pos=None, endpos=None, partial=False,
   concurrent=None, timeout=None, ignore_unused=False, **kwargs):
     """Try to apply the pattern at the start of the string, returning a match
     object, or None if no match was found. Alias of match()."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.match(string, pos, endpos, concurrent, partial, timeout)
 
 def fullmatch(pattern, string, flags=0, pos=None, endpos=None, partial=False,
   concurrent=None, timeout=None, ignore_unused=False, **kwargs):
     """Try to apply the pattern against all of the string, returning a match
     object, or None if no match was found."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.fullmatch(string, pos, endpos, concurrent, partial, timeout)
 
 def search(pattern, string, flags=0, pos=None, endpos=None, partial=False,
   concurrent=None, timeout=None, ignore_unused=False, **kwargs):
     """Search through string looking for a match to the pattern, returning a
     match object, or None if no match was found."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.search(string, pos, endpos, concurrent, partial, timeout)
 
 def sub(pattern, repl, string, count=0, flags=0, pos=None, endpos=None,
@@ -286,7 +286,7 @@ def sub(pattern, repl, string, count=0, flags=0, pos=None, endpos=None,
     replacement repl. repl can be either a string or a callable; if a string,
     backslash escapes in it are processed; if a callable, it's passed the match
     object and must return a replacement string to be used."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.sub(repl, string, count, pos, endpos, concurrent, timeout)
 
 def subf(pattern, format, string, count=0, flags=0, pos=None, endpos=None,
@@ -296,7 +296,7 @@ def subf(pattern, format, string, count=0, flags=0, pos=None, endpos=None,
     replacement format. format can be either a string or a callable; if a string,
     it's treated as a format string; if a callable, it's passed the match object
     and must return a replacement string to be used."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.subf(format, string, count, pos, endpos, concurrent, timeout)
 
 def subn(pattern, repl, string, count=0, flags=0, pos=None, endpos=None,
@@ -308,7 +308,7 @@ def subn(pattern, repl, string, count=0, flags=0, pos=None, endpos=None,
     can be either a string or a callable; if a string, backslash escapes in it
     are processed; if a callable, it's passed the match object and must return a
     replacement string to be used."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.subn(repl, string, count, pos, endpos, concurrent, timeout)
 
 def subfn(pattern, format, string, count=0, flags=0, pos=None, endpos=None,
@@ -320,7 +320,7 @@ def subfn(pattern, format, string, count=0, flags=0, pos=None, endpos=None,
     can be either a string or a callable; if a string, it's treated as a format
     string; if a callable, it's passed the match object and must return a
     replacement string to be used."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.subfn(format, string, count, pos, endpos, concurrent, timeout)
 
 def split(pattern, string, maxsplit=0, flags=0, concurrent=None, timeout=None,
@@ -331,13 +331,13 @@ def split(pattern, string, maxsplit=0, flags=0, concurrent=None, timeout=None,
     part of the resulting list.  If maxsplit is nonzero, at most maxsplit splits
     occur, and the remainder of the string is returned as the final element of
     the list."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.split(string, maxsplit, concurrent, timeout)
 
 def splititer(pattern, string, maxsplit=0, flags=0, concurrent=None,
   timeout=None, ignore_unused=False, **kwargs):
     "Return an iterator yielding the parts of a split string."
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.splititer(string, maxsplit, concurrent, timeout)
 
 def findall(pattern, string, flags=0, pos=None, endpos=None, overlapped=False,
@@ -346,7 +346,7 @@ def findall(pattern, string, flags=0, pos=None, endpos=None, overlapped=False,
     if overlapped is True. If one or more groups are present in the pattern,
     return a list of groups; this will be a list of tuples if the pattern has
     more than one group. Empty matches are included in the result."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.findall(string, pos, endpos, overlapped, concurrent, timeout)
 
 def finditer(pattern, string, flags=0, pos=None, endpos=None, overlapped=False,
@@ -354,15 +354,15 @@ def finditer(pattern, string, flags=0, pos=None, endpos=None, overlapped=False,
     """Return an iterator over all matches in the string. The matches may be
     overlapped if overlapped is True. For each match, the iterator returns a
     match object. Empty matches are included in the result."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.finditer(string, pos, endpos, overlapped, concurrent, partial,
       timeout)
 
-def compile(pattern, flags=0, ignore_unused=False, cache_pattern=None, **kwargs):
+def compile(pattern, flags=0, ignore_unused=False, cache_pattern=None, timeout=None, **kwargs):
     "Compile a regular expression pattern, returning a pattern object."
     if cache_pattern is None:
         cache_pattern = _cache_all
-    return _compile(pattern, flags, ignore_unused, kwargs, cache_pattern)
+    return _compile(pattern, flags, ignore_unused, kwargs, cache_pattern, timeout)
 
 def purge():
     "Clear the regular expression cache"
@@ -459,7 +459,7 @@ _locale_sensitive = {}
 _MAXCACHE = 500
 _MAXREPCACHE = 500
 
-def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
+def _compile(pattern, flags, ignore_unused, kwargs, cache_it, timeout=None):
     "Compiles a regular expression to a PatternObject."
 
     global DEFAULT_VERSION
@@ -662,7 +662,7 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
     # affect the code generation but _are_ needed by the PatternObject.
     compiled_pattern = _regex.compile(pattern, info.flags | version, code,
       info.group_index, index_group, named_lists, named_list_indexes,
-      req_offset, req_chars, req_flags, info.group_count)
+      req_offset, req_chars, req_flags, info.group_count, timeout)
 
     # Do we need to reduce the size of the cache?
     if len(_cache) >= _MAXCACHE:
