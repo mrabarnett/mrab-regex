@@ -21282,7 +21282,13 @@ Py_LOCAL_INLINE(Py_ssize_t) decode_timeout(PyObject* timeout) {
         return RE_BAD_TIMEOUT;
     }
 
-    return value >= 0.0 ? (Py_ssize_t)(value * CLOCKS_PER_SEC) : RE_NO_TIMEOUT;
+    if (value < 0.0)
+        return 0;
+
+    if (value > PY_SSIZE_T_MAX / (double)CLOCKS_PER_SEC)
+        return RE_NO_TIMEOUT;
+
+    return (Py_ssize_t)(value * CLOCKS_PER_SEC);
 }
 
 /* Creates a new ScannerObject. */
@@ -23849,13 +23855,13 @@ Py_LOCAL_INLINE(bool) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
                 goto error;
             }
 
-            if (clock() - start_time >= timeout_ticks) {
+            if (timeout_ticks != RE_NO_TIMEOUT && clock() - start_time >= timeout_ticks) {
                 set_error(RE_ERROR_TIMED_OUT, NULL);
                 goto error;
             }
         }
 
-        if (!node || node->status & RE_STATUS_VISITED_REP) {
+        if (!node || (node->status & RE_STATUS_VISITED_REP) != 0) {
             node = PendingNodes_pop(&pending_nodes);
             if (!node)
                 break;
@@ -26276,9 +26282,12 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
             return NULL;
         }
 
-        timeout_ticks = (Py_ssize_t)(value * CLOCKS_PER_SEC);
-        if (timeout_ticks < 0)
+        if (value < 0)
             timeout_ticks = 0;
+        else if (value > PY_SSIZE_T_MAX / (double)CLOCKS_PER_SEC)
+            timeout_ticks = RE_NO_TIMEOUT;
+        else
+            timeout_ticks = (Py_ssize_t)(value * CLOCKS_PER_SEC);
     }
 
     /* If it came from a pickled source, code_list will be a packed code list

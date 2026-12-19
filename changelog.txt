@@ -1,8 +1,12 @@
- Version 2026.12.18:
+Version 2026.12.19:
+
+    Fixed possible problem with timeout (couldn't reproduce locally).
+
+Version 2026.12.18:
 
     Git issue 668: `regex.compile()` segfaults when a group with `|` is repeated many times
 
- Version 2026.12.10:
+Version 2026.12.10:
 
     PR 662: Fix runaway fuzzy repeat of a body that can match an empty string
 
