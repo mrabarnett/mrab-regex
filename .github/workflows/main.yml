@@ -181,19 +181,20 @@ jobs:
     name: Publish to PyPI
     needs: [run_test, build_source, build_wheels, build_in_manylinux2014, build_arch_wheels]
     runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
 
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           pattern: regex-files-*
           path: dist
           merge-multiple: true
 
       - name: Upload to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
         with:
-          user: __token__
-          password: ${{ secrets.PYPI_TOKEN }}
           skip-existing: true
           verbose: true
           print-hash: true
