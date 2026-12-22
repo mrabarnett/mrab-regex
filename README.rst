@@ -21,7 +21,24 @@ The regex module releases the GIL during matching on instances of the built-in (
 Unicode
 -------
 
-This module supports Unicode 16.0.0. Full Unicode case-folding is supported.
+This module supports Unicode 18.0.0. Full Unicode case-folding is supported. The relevant Unicode definitions are at https://www.unicode.org/Public/18.0.0/ and https://www.unicode.org/reports/tr29/.
+
+For ``str`` patterns in Unicode mode, ``regex`` uses the ``word`` property
+from `Unicode Technical Standard #18, Annex C <https://www.unicode.org/reports/tr18/#word>`_
+for ``\w``. Its digit component is ``Decimal_Number``. Python's ``re``
+matches characters for which ``str.isalnum()`` is true, plus the underscore
+(``_``). In ``regex``, the set of characters matched by ``\w`` is independent
+of the ``WORD`` flag, which selects the `default Unicode word boundary`_ for
+``\b`` and ``\B``.
+
+.. sourcecode:: python
+
+  >>> import re
+  >>> import regex
+  >>> bool(regex.fullmatch(r"\w", "²"))
+  False
+  >>> bool(re.fullmatch(r"\w", "²"))
+  True
 
 Flags
 -----
@@ -124,7 +141,7 @@ The same name can be used by more than one group, with later captures 'overwriti
 
 Group numbers will be reused across different branches of a branch reset, eg. ``(?|(first)|(second))`` has only group 1. If groups have different group names then they will, of course, have different group numbers, eg. ``(?|(?P<foo>first)|(?P<bar>second))`` has group 1 ("foo") and group 2 ("bar").
 
-In the regex ``(\s+)(?|(?P<foo>[A-Z]+)|(\w+) (?P<foo>[0-9]+)`` there are 2 groups:
+In the regex ``(\s+)(?|(?P<foo>[A-Z]+)|(\w+) (?P<foo>[0-9]+))`` there are 2 groups:
 
 * ``(\s+)`` is group 1.
 
@@ -173,6 +190,8 @@ Added POSIX matching (leftmost longest) (`Hg issue 150 <https://github.com/mraba
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 The POSIX standard for regex is to return the leftmost longest match. This can be turned on using the ``POSIX`` flag.
+
+It looks for the longest overall match. It doesn't look for the longest match for each group.
 
 .. sourcecode:: python
 
@@ -651,6 +670,8 @@ So the actual string was:
 
   'anaconda foo bar'
 
+Each deleted character has its own position, which is its position in the string plus the number of deletions before it. That's why the two deletions above, which are both just before ``'oo'``, are at positions 10 and 11. It also means that a deletion can have the same position as an insertion or substitution that follows it.
+
 Named lists ``\L<name>`` (`Hg issue 11 <https://github.com/mrabarnett/mrab-regex/issues/11>`_)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
@@ -760,7 +781,15 @@ Examples:
 regex.escape (`issue #2650 <https://bugs.python.org/issue2650>`_)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-regex.escape has an additional keyword parameter ``special_only``. When True, only 'special' regex characters, such as '?', are escaped.
+``regex.escape`` escapes text for use as a literal pattern. With
+``special_only=True`` (the default), it adds a backslash before regex metacharacters
+such as ``?`` and before characters for which ``str.isspace()`` is true. For
+``bytes`` input, the whitespace check uses the corresponding Latin-1 characters.
+For U+2028 (LINE SEPARATOR), ``re.escape`` returns the original character
+and ``regex.escape`` returns a backslash followed by that character.
+
+With ``special_only=False``, it escapes every character outside the ASCII
+letters and digits, subject to the ``literal_spaces`` option.
 
 .. sourcecode:: python
 
@@ -768,11 +797,15 @@ regex.escape has an additional keyword parameter ``special_only``. When True, on
   'foo\\!\\?'
   >>> regex.escape("foo!?", special_only=True)
   'foo!\\?'
+  >>> regex.escape("\u2028") == "\\" + "\u2028"
+  True
 
 regex.escape (`Hg issue 249 <https://github.com/mrabarnett/mrab-regex/issues/249>`_)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-regex.escape has an additional keyword parameter ``literal_spaces``. When True, spaces are not escaped.
+With ``literal_spaces=True``, ordinary spaces (U+0020) are left unchanged.
+Tabs, newlines and other whitespace still get a backslash. Use the default
+``literal_spaces=False`` to preserve literal spaces in a ``VERBOSE`` pattern.
 
 .. sourcecode:: python
 
@@ -780,6 +813,8 @@ regex.escape has an additional keyword parameter ``literal_spaces``. When True, 
   'foo\\ bar!\\?'
   >>> regex.escape("foo bar!?", literal_spaces=True)
   'foo bar!\\?'
+  >>> regex.escape(" \t", literal_spaces=True) == " " + "\\" + "\t"
+  True
 
 Repeated captures (`issue #7132 <https://bugs.python.org/issue7132>`_)
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

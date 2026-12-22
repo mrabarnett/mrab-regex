@@ -12,8 +12,6 @@ from itertools import chain
 from os import listdir, mkdir
 from os.path import basename, dirname, exists, join, normpath
 from time import time
-from urllib.parse import urljoin
-from urllib.request import urlretrieve
 from zipfile import ZipFile
 import re
 
@@ -182,17 +180,6 @@ def munge(value):
         munged_value = '-' + munged_value
 
     return munged_value
-
-def download_unicode_files(unicode_data_base, data_files, data_folder):
-    for section in data_files.values():
-        for rel_path in section:
-            path = normpath(join(data_folder, basename(rel_path)))
-
-            if not exists(path):
-                url = urljoin(unicode_data_base, rel_path)
-                print('Downloading {} from {}'.format(rel_path, url),
-                  flush=True)
-                urlretrieve(url, path)
 
 def parse_property_aliases(ucd_zip_path):
     properties = {}
@@ -786,15 +773,12 @@ def determine_entry_type(iterable):
     lower, upper = min(iterable), max(iterable)
 
     if 0 <= lower <= upper <= 0xFF:
-        return 'RE_UINT8'
+        return 'uint8_t'
 
     if 0 <= lower <= upper <= 0xFFFF:
-        return 'RE_UINT16'
+        return 'uint16_t'
 
-    raise ValueError('cannot determine C type for {}..{}'.format(lower, upper))
-
-def is_binary(property):
-    return sum(1 for val in val_list if val['id'] != 0) == 1
+    return 'uint32_t'
 
 def count_ranges(property):
     count = 0
@@ -809,7 +793,7 @@ def count_ranges(property):
 def generate_small_lookup(property, c_file):
     c_file.write('''
 /* {}. */
-RE_UINT32 re_get_{}(RE_UINT32 codepoint) {{
+uint32_t re_get_{}(uint32_t codepoint) {{
 '''.format(property['names'][0], property['names'][0].lower()))
 
     default_id = property['values'][munge(property['default'])]['id']
@@ -920,12 +904,12 @@ def generate_lookup(property, c_file):
 
     if binary:
         c_file.write('''
-RE_UINT32 re_get_{0}(RE_UINT32 codepoint) {{
-    RE_UINT32 field_2;
-    RE_UINT32 field_1;
-    RE_UINT32 field_0;
-    RE_UINT32 offset;
-    RE_UINT32 v;
+uint32_t re_get_{0}(uint32_t codepoint) {{
+    uint32_t field_2;
+    uint32_t field_1;
+    uint32_t field_0;
+    uint32_t offset;
+    uint32_t v;
 
     field_2 = codepoint >> 10;
     field_1 = (codepoint >> 5) & 0x1F;
@@ -941,11 +925,11 @@ RE_UINT32 re_get_{0}(RE_UINT32 codepoint) {{
 '''.format(prop_name))
     else:
         c_file.write('''
-RE_UINT32 re_get_{0}(RE_UINT32 codepoint) {{
-    RE_UINT32 field_2;
-    RE_UINT32 field_1;
-    RE_UINT32 field_0;
-    RE_UINT32 v;
+uint32_t re_get_{0}(uint32_t codepoint) {{
+    uint32_t field_2;
+    uint32_t field_1;
+    uint32_t field_0;
+    uint32_t v;
 
     field_2 = codepoint >> 10;
     field_1 = (codepoint >> 5) & 0x1F;
@@ -1030,11 +1014,11 @@ def generate_script_extensions_lookup(properties, property, c_file):
     generate_table('{}_table_5'.format(prop_name), entries, c_file)
 
     c_file.write('''
-int re_get_{0}(RE_UINT32 codepoint, RE_UINT8* scripts) {{
-    RE_UINT32 field_2;
-    RE_UINT32 field_1;
-    RE_UINT32 field_0;
-    RE_UINT32 v;
+int re_get_{0}(uint32_t codepoint, uint8_t* scripts) {{
+    uint32_t field_2;
+    uint32_t field_1;
+    uint32_t field_0;
+    uint32_t v;
     int offset;
     int count;
 
@@ -1148,11 +1132,11 @@ def generate_all_cases(unicode_data, c_file):
     c_file.write('};\n')
 
     c_file.write('''
-int re_get_all_cases(RE_UINT32 codepoint, RE_UINT32* cases) {
-    RE_UINT32 field_2;
-    RE_UINT32 field_1;
-    RE_UINT32 field_0;
-    RE_UINT32 v;
+int re_get_all_cases(uint32_t codepoint, uint32_t* cases) {
+    uint32_t field_2;
+    uint32_t field_1;
+    uint32_t field_0;
+    uint32_t v;
 
     field_2 = codepoint >> 10;
     field_1 = (codepoint >> 5) & 0x1F;
@@ -1225,7 +1209,7 @@ def generate_simple_case_folding(unicode_data, c_file):
 
         generate_table('re_simple_folding_table_{}'.format(1 + i), table, c_file)
 
-    c_file.write('\nstatic RE_UINT16 re_simple_folding_table_4[] = {\n')
+    c_file.write('\nstatic uint32_t re_simple_folding_table_4[] = {\n')
 
     entries = [str(value) for value in sorted(value_dict, key=value_dict.get)]
     max_width = max(len(entry) for entry in entries)
@@ -1238,11 +1222,11 @@ def generate_simple_case_folding(unicode_data, c_file):
     c_file.write('};\n')
 
     c_file.write('''
-RE_UINT32 re_get_simple_case_folding(RE_UINT32 codepoint) {
-    RE_UINT32 field_2;
-    RE_UINT32 field_1;
-    RE_UINT32 field_0;
-    RE_UINT32 v;
+uint32_t re_get_simple_case_folding(uint32_t codepoint) {
+    uint32_t field_2;
+    uint32_t field_1;
+    uint32_t field_0;
+    uint32_t v;
 
     field_2 = codepoint >> 10;
     field_1 = (codepoint >> 5) & 0x1F;
@@ -1318,12 +1302,12 @@ def generate_full_case_folding(unicode_data, c_file):
     c_file.write('};\n')
 
     c_file.write('''
-int re_get_full_case_folding(RE_UINT32 codepoint, RE_UINT32* folded) {
-    RE_UINT32 field_2;
-    RE_UINT32 field_1;
-    RE_UINT32 field_0;
-    RE_UINT32 v;
-    RE_UINT16* data;
+int re_get_full_case_folding(uint32_t codepoint, uint32_t* folded) {
+    uint32_t field_2;
+    uint32_t field_1;
+    uint32_t field_0;
+    uint32_t v;
+    uint32_t* data;
 
     field_2 = codepoint >> 10;
     field_1 = (codepoint >> 5) & 0x1F;
@@ -1469,30 +1453,28 @@ def generate_code(unicode_data, unicode_version, output_folder):
 
     with open(c_path, 'w', newline='\n', encoding='ascii') as c_file:
         c_file.write('''\
-/* For Unicode version {} */
-
 #include "_regex_unicode.h"
 
 #define RE_BLANK_MASK ((1 << RE_PROP_ZL) | (1 << RE_PROP_ZP))
 #define RE_GRAPH_MASK ((1 << RE_PROP_CC) | (1 << RE_PROP_CS) | (1 << RE_PROP_CN))
 #define RE_WORD_MASK (RE_PROP_M_MASK | (1 << RE_PROP_ND) | (1 << RE_PROP_PC))
 
-typedef struct {{
-    RE_UINT8 scripts[RE_MAX_SCX];
-}} RE_ScriptExt;
+typedef struct {
+    uint8_t scripts[RE_MAX_SCX];
+} RE_ScriptExt;
 
-typedef struct {{
-    RE_UINT32 delta;
-    RE_UINT16 others[RE_MAX_CASES - 1];
-}} RE_AllCases;
+typedef struct {
+    uint32_t delta;
+    uint32_t others[RE_MAX_CASES - 1];
+} RE_AllCases;
 
-typedef struct {{
-    RE_UINT16 data[RE_MAX_FOLDED];
-}} RE_FullCaseFolding;
+typedef struct {
+    uint32_t data[RE_MAX_FOLDED];
+} RE_FullCaseFolding;
 
 /* Strings. */
-char* re_strings[] = {{
-'''.format(unicode_version))
+char* re_strings[] = {
+''')
 
         lines = []
 
@@ -1597,18 +1579,10 @@ RE_GetPropertyFunc re_get_property[] = {
         max_scx = max(len(key) for key in property['values'])
 
         h_file.write('''\
-typedef unsigned char RE_UINT8;
-typedef signed char RE_INT8;
-typedef unsigned short RE_UINT16;
-typedef signed short RE_INT16;
-typedef unsigned int RE_UINT32;
-typedef signed int RE_INT32;
+#include <stdbool.h>
+#include <stdint.h>
 
-typedef unsigned char BOOL;
-#if !defined(FALSE) || !defined(TRUE)
-#define FALSE 0
-#define TRUE 1
-#endif
+#define RE_UNICODE_VERSION "{}"
 
 #define RE_ASCII_MAX 0x7F
 #define RE_LOCALE_MAX 0xFF
@@ -1618,19 +1592,19 @@ typedef unsigned char BOOL;
 #define RE_MAX_SCX {}
 
 typedef struct RE_Property {{
-    RE_UINT16 name;
-    RE_UINT8 id;
-    RE_UINT8 value_set;
+    uint16_t name;
+    uint8_t id;
+    uint8_t value_set;
 }} RE_Property;
 
 typedef struct RE_PropertyValue {{
-    RE_UINT16 name;
-    RE_UINT8 value_set;
-    RE_UINT16 id;
+    uint16_t name;
+    uint8_t value_set;
+    uint16_t id;
 }} RE_PropertyValue;
 
-typedef RE_UINT32 (*RE_GetPropertyFunc)(RE_UINT32 codepoint);
-'''.format(max_scx))
+typedef uint32_t (*RE_GetPropertyFunc)(uint32_t codepoint);
+'''.format(UNICODE_VERSION, max_scx))
 
         gc_id = properties[munge('General_Category')]['id']
         cased_id = properties[munge('Cased')]['id']
@@ -1750,7 +1724,7 @@ typedef RE_UINT32 (*RE_GetPropertyFunc)(RE_UINT32 codepoint);
         h_file.write('extern char* re_strings[{}];\n'.format(unicode_data['string_count']))
         h_file.write('extern RE_Property re_properties[{}];\n'.format(unicode_data['property_table_count']))
         h_file.write('extern RE_PropertyValue re_property_values[{}];\n'.format(unicode_data['valueset_table_count']))
-        h_file.write('extern RE_UINT16 re_expand_on_folding[{}];\n'.format(unicode_data['expanded_count']))
+        h_file.write('extern uint32_t re_expand_on_folding[{}];\n'.format(unicode_data['expanded_count']))
         h_file.write('extern RE_GetPropertyFunc re_get_property[{}];\n'.format(unicode_data['property_count']))
 
         h_file.write('\n')
@@ -1759,28 +1733,31 @@ typedef RE_UINT32 (*RE_GetPropertyFunc)(RE_UINT32 codepoint);
             prop_name = property['names'][0]
 
             if prop_name == 'Script_Extensions':
-                h_file.write('int re_get_{}(RE_UINT32 codepoint, RE_UINT8* scripts);\n'.format(prop_name.lower()))
+                h_file.write('int re_get_{}(uint32_t codepoint, uint8_t* scripts);\n'.format(prop_name.lower()))
             else:
-                h_file.write('RE_UINT32 re_get_{}(RE_UINT32 codepoint);\n'.format(prop_name.lower()))
+                h_file.write('uint32_t re_get_{}(uint32_t codepoint);\n'.format(prop_name.lower()))
 
-        h_file.write('int re_get_all_cases(RE_UINT32 codepoint, RE_UINT32* cases);\n')
-        h_file.write('RE_UINT32 re_get_simple_case_folding(RE_UINT32 codepoint);\n')
-        h_file.write('int re_get_full_case_folding(RE_UINT32 codepoint, RE_UINT32* folded);\n')
+        h_file.write('int re_get_all_cases(uint32_t codepoint, uint32_t* cases);\n')
+        h_file.write('uint32_t re_get_simple_case_folding(uint32_t codepoint);\n')
+        h_file.write('int re_get_full_case_folding(uint32_t codepoint, uint32_t* folded);\n')
 
 # The Unicode version.
-UNICODE_VERSION = '16.0.0'
+UNICODE_VERSION = '18.0.0'
 
 this_folder = dirname(__file__)
 
-# The URL from which the Unicode data can be obtained.
-ucd_zip_url = 'https://www.unicode.org/Public/zipped/%s/UCD.zip' % UNICODE_VERSION
-
+# Do we have the UCD.zip file?
 ucd_zip_path = join(this_folder, 'UCD.zip')
+
+if not exists(ucd_zip_path):
+    print('UCD.zip not found in %s' % this_folder, flush=True)
+    print('Please download it from https://www.unicode.org/Public/UCD/latest/ucd/UCD.zip', flush=True)
+    quit(1)
 
 if not have_ucd_version(ucd_zip_path, UNICODE_VERSION):
     # Download the zipped Unicode data.
-    print('Downloading UCD.zip for Unicode %s' % UNICODE_VERSION, flush=True)
-    urlretrieve(ucd_zip_url, ucd_zip_path)
+    print('Downloaded UCD.zip is not for Unicode %s' % UNICODE_VERSION, flush=True)
+    quit(1)
 
 NUM_CODEPOINTS = 0x110000
 

@@ -168,28 +168,33 @@ second character.
     \xXX            Matches the character with 2-digit hex code XX.
     \X              Matches a grapheme.
     \Z              Matches only at the end of the string.
+    \z              Matches only at the end of the string. Alias of \Z.
     \\              Matches a literal backslash.
 
+The relevant Unicode definitions are at https://www.unicode.org/Public/18.0.0/ and https://www.unicode.org/reports/tr29/.
+
 This module exports the following functions:
-    match      Match a regular expression pattern at the beginning of a string.
-    fullmatch  Match a regular expression pattern against all of a string.
-    search     Search a string for the presence of a pattern.
-    sub        Substitute occurrences of a pattern found in a string using a
-               template string.
-    subf       Substitute occurrences of a pattern found in a string using a
-               format string.
-    subn       Same as sub, but also return the number of substitutions made.
-    subfn      Same as subf, but also return the number of substitutions made.
-    split      Split a string by the occurrences of a pattern. VERSION1: will
-               split at zero-width match; VERSION0: won't split at zero-width
-               match.
-    splititer  Return an iterator yielding the parts of a split string.
-    findall    Find all occurrences of a pattern in a string.
-    finditer   Return an iterator yielding a match object for each match.
-    compile    Compile a pattern into a Pattern object.
-    purge      Clear the regular expression cache.
-    escape     Backslash all non-alphanumerics or special characters in a
-               string.
+    match        Match a regular expression pattern at the beginning of a string.
+    prefixmatch  Match a regular expression pattern at the beginning of a string.
+                 Alias of match.
+    fullmatch    Match a regular expression pattern against all of a string.
+    search       Search a string for the presence of a pattern.
+    sub          Substitute occurrences of a pattern found in a string using a
+                 template string.
+    subf         Substitute occurrences of a pattern found in a string using a
+                 format string.
+    subn         Same as sub, but also return the number of substitutions made.
+    subfn        Same as subf, but also return the number of substitutions made.
+    split        Split a string by the occurrences of a pattern. VERSION1: will
+                 split at zero-width match; VERSION0: won't split at zero-width
+                 match.
+    splititer    Return an iterator yielding the parts of a split string.
+    findall      Find all occurrences of a pattern in a string.
+    finditer     Return an iterator yielding a match object for each match.
+    compile      Compile a pattern into a Pattern object.
+    purge        Clear the regular expression cache.
+    escape       Backslash all non-alphanumerics or special characters in a
+                 string.
 
 Most of the functions support a concurrent parameter: if True, the GIL will be
 released during matching, allowing other Python threads to run concurrently. If
@@ -234,7 +239,7 @@ This module also defines an exception 'error'.
 
 # Public symbols.
 __all__ = ["cache_all", "compile", "DEFAULT_VERSION", "escape", "findall",
-  "finditer", "fullmatch", "match", "purge", "search", "split", "splititer",
+  "finditer", "fullmatch", "match", "prefixmatch", "purge", "search", "split", "splititer",
   "sub", "subf", "subfn", "subn", "template", "Scanner", "A", "ASCII", "B",
   "BESTMATCH", "D", "DEBUG", "E", "ENHANCEMATCH", "S", "DOTALL", "F",
   "FULLCASE", "I", "IGNORECASE", "L", "LOCALE", "M", "MULTILINE", "P", "POSIX",
@@ -242,7 +247,7 @@ __all__ = ["cache_all", "compile", "DEFAULT_VERSION", "escape", "findall",
   "VERSION1", "X", "VERBOSE", "W", "WORD", "error", "Regex", "__version__",
   "__doc__", "RegexFlag"]
 
-__version__ = "2.5.149"
+__version__ = "2026.12.19"
 
 # --------------------------------------------------------------------
 # Public interface.
@@ -251,21 +256,28 @@ def match(pattern, string, flags=0, pos=None, endpos=None, partial=False,
   concurrent=None, timeout=None, ignore_unused=False, **kwargs):
     """Try to apply the pattern at the start of the string, returning a match
     object, or None if no match was found."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
+    return pat.match(string, pos, endpos, concurrent, partial, timeout)
+
+def prefixmatch(pattern, string, flags=0, pos=None, endpos=None, partial=False,
+  concurrent=None, timeout=None, ignore_unused=False, **kwargs):
+    """Try to apply the pattern at the start of the string, returning a match
+    object, or None if no match was found. Alias of match()."""
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.match(string, pos, endpos, concurrent, partial, timeout)
 
 def fullmatch(pattern, string, flags=0, pos=None, endpos=None, partial=False,
   concurrent=None, timeout=None, ignore_unused=False, **kwargs):
     """Try to apply the pattern against all of the string, returning a match
     object, or None if no match was found."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.fullmatch(string, pos, endpos, concurrent, partial, timeout)
 
 def search(pattern, string, flags=0, pos=None, endpos=None, partial=False,
   concurrent=None, timeout=None, ignore_unused=False, **kwargs):
     """Search through string looking for a match to the pattern, returning a
     match object, or None if no match was found."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.search(string, pos, endpos, concurrent, partial, timeout)
 
 def sub(pattern, repl, string, count=0, flags=0, pos=None, endpos=None,
@@ -275,7 +287,7 @@ def sub(pattern, repl, string, count=0, flags=0, pos=None, endpos=None,
     replacement repl. repl can be either a string or a callable; if a string,
     backslash escapes in it are processed; if a callable, it's passed the match
     object and must return a replacement string to be used."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.sub(repl, string, count, pos, endpos, concurrent, timeout)
 
 def subf(pattern, format, string, count=0, flags=0, pos=None, endpos=None,
@@ -285,7 +297,7 @@ def subf(pattern, format, string, count=0, flags=0, pos=None, endpos=None,
     replacement format. format can be either a string or a callable; if a string,
     it's treated as a format string; if a callable, it's passed the match object
     and must return a replacement string to be used."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.subf(format, string, count, pos, endpos, concurrent, timeout)
 
 def subn(pattern, repl, string, count=0, flags=0, pos=None, endpos=None,
@@ -297,7 +309,7 @@ def subn(pattern, repl, string, count=0, flags=0, pos=None, endpos=None,
     can be either a string or a callable; if a string, backslash escapes in it
     are processed; if a callable, it's passed the match object and must return a
     replacement string to be used."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.subn(repl, string, count, pos, endpos, concurrent, timeout)
 
 def subfn(pattern, format, string, count=0, flags=0, pos=None, endpos=None,
@@ -309,7 +321,7 @@ def subfn(pattern, format, string, count=0, flags=0, pos=None, endpos=None,
     can be either a string or a callable; if a string, it's treated as a format
     string; if a callable, it's passed the match object and must return a
     replacement string to be used."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.subfn(format, string, count, pos, endpos, concurrent, timeout)
 
 def split(pattern, string, maxsplit=0, flags=0, concurrent=None, timeout=None,
@@ -320,13 +332,13 @@ def split(pattern, string, maxsplit=0, flags=0, concurrent=None, timeout=None,
     part of the resulting list.  If maxsplit is nonzero, at most maxsplit splits
     occur, and the remainder of the string is returned as the final element of
     the list."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.split(string, maxsplit, concurrent, timeout)
 
 def splititer(pattern, string, maxsplit=0, flags=0, concurrent=None,
   timeout=None, ignore_unused=False, **kwargs):
     "Return an iterator yielding the parts of a split string."
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.splititer(string, maxsplit, concurrent, timeout)
 
 def findall(pattern, string, flags=0, pos=None, endpos=None, overlapped=False,
@@ -335,7 +347,7 @@ def findall(pattern, string, flags=0, pos=None, endpos=None, overlapped=False,
     if overlapped is True. If one or more groups are present in the pattern,
     return a list of groups; this will be a list of tuples if the pattern has
     more than one group. Empty matches are included in the result."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.findall(string, pos, endpos, overlapped, concurrent, timeout)
 
 def finditer(pattern, string, flags=0, pos=None, endpos=None, overlapped=False,
@@ -343,20 +355,21 @@ def finditer(pattern, string, flags=0, pos=None, endpos=None, overlapped=False,
     """Return an iterator over all matches in the string. The matches may be
     overlapped if overlapped is True. For each match, the iterator returns a
     match object. Empty matches are included in the result."""
-    pat = _compile(pattern, flags, ignore_unused, kwargs, True)
+    pat = _compile(pattern, flags, ignore_unused, kwargs, True, timeout)
     return pat.finditer(string, pos, endpos, overlapped, concurrent, partial,
       timeout)
 
-def compile(pattern, flags=0, ignore_unused=False, cache_pattern=None, **kwargs):
+def compile(pattern, flags=0, ignore_unused=False, cache_pattern=None, timeout=None, **kwargs):
     "Compile a regular expression pattern, returning a pattern object."
     if cache_pattern is None:
         cache_pattern = _cache_all
-    return _compile(pattern, flags, ignore_unused, kwargs, cache_pattern)
+    return _compile(pattern, flags, ignore_unused, kwargs, cache_pattern, timeout)
 
 def purge():
     "Clear the regular expression cache"
-    _cache.clear()
-    _locale_sensitive.clear()
+    with _cache_lock:
+        _cache.clear()
+        _locale_sensitive.clear()
 
 # Whether to cache all patterns.
 _cache_all = True
@@ -415,8 +428,8 @@ def escape(pattern, special_only=True, literal_spaces=False):
 # --------------------------------------------------------------------
 # Internals.
 
-import regex._regex_core as _regex_core
-import regex._regex as _regex
+from regex import _regex_core
+from regex import _regex
 from threading import RLock as _RLock
 from locale import getpreferredencoding as _getpreferredencoding
 from regex._regex_core import *
@@ -430,7 +443,7 @@ from regex._regex_core import (ALNUM as _ALNUM, Info as _Info, OP as _OP, Source
 # Version 0 is the old behaviour, compatible with the original 're' module.
 # Version 1 is the new behaviour, which differs slightly.
 
-DEFAULT_VERSION = VERSION0
+DEFAULT_VERSION = RegexFlag.VERSION0
 
 _METACHARS = frozenset("()[]{}?*+|^$\\.-#&~")
 
@@ -447,7 +460,7 @@ _locale_sensitive = {}
 _MAXCACHE = 500
 _MAXREPCACHE = 500
 
-def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
+def _compile(pattern, flags, ignore_unused, kwargs, cache_it, timeout=None):
     "Compiles a regular expression to a PatternObject."
 
     global DEFAULT_VERSION
@@ -464,7 +477,7 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
     locale_key = (type(pattern), pattern)
     if _locale_sensitive.get(locale_key, True) or (flags & LOCALE) != 0:
         # This pattern is, or might be, locale-sensitive.
-        pattern_locale = _getpreferredencoding()
+        pattern_locale = _getpreferredencoding(False)
     else:
         # This pattern is definitely not locale-sensitive.
         pattern_locale = None
@@ -531,6 +544,7 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
             info = _Info(global_flags, source.char_type, kwargs)
             info.guess_encoding = guess_encoding
             source.ignore_space = bool(info.flags & VERBOSE)
+            source.use_unicode_space(bool(info.flags & VERSION1))
             parsed = _parse_pattern(source, info)
             break
         except _UnscopedFlagSet:
@@ -649,7 +663,7 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
     # affect the code generation but _are_ needed by the PatternObject.
     compiled_pattern = _regex.compile(pattern, info.flags | version, code,
       info.group_index, index_group, named_lists, named_list_indexes,
-      req_offset, req_chars, req_flags, info.group_count)
+      req_offset, req_chars, req_flags, info.group_count, timeout)
 
     # Do we need to reduce the size of the cache?
     if len(_cache) >= _MAXCACHE:
@@ -665,7 +679,9 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it):
         # Store this regular expression and named list.
         pattern_key = (pattern, type(pattern), flags, args_needed,
           DEFAULT_VERSION, pattern_locale)
-        _cache[pattern_key] = compiled_pattern
+
+        with _cache_lock:
+            _cache[pattern_key] = compiled_pattern
 
         # Store what keyword arguments are needed.
         _named_args[args_key] = args_needed

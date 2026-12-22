@@ -18,7 +18,7 @@ import string
 import unicodedata
 from collections import defaultdict
 
-import regex._regex as _regex
+from regex import _regex
 
 __all__ = ["A", "ASCII", "B", "BESTMATCH", "D", "DEBUG", "E", "ENHANCEMATCH",
   "F", "FULLCASE", "I", "IGNORECASE", "L", "LOCALE", "M", "MULTILINE", "P",
@@ -121,7 +121,42 @@ class RegexFlag(enum.IntFlag):
 
     __str__ = object.__str__
 
-globals().update(RegexFlag.__members__)
+# Put the flags into the module namespace. Being explicit here helps tools like
+# linters and IDEs understand the code better.
+ASCII = RegexFlag.ASCII
+BESTMATCH = RegexFlag.BESTMATCH
+DEBUG = RegexFlag.DEBUG
+DOTALL = RegexFlag.DOTALL
+ENHANCEMATCH = RegexFlag.ENHANCEMATCH
+FULLCASE = RegexFlag.FULLCASE
+IGNORECASE = RegexFlag.IGNORECASE
+LOCALE = RegexFlag.LOCALE
+MULTILINE = RegexFlag.MULTILINE
+POSIX = RegexFlag.POSIX
+REVERSE = RegexFlag.REVERSE
+TEMPLATE = RegexFlag.TEMPLATE
+UNICODE = RegexFlag.UNICODE
+VERBOSE = RegexFlag.VERBOSE
+VERSION0 = RegexFlag.VERSION0
+VERSION1 = RegexFlag.VERSION1
+WORD = RegexFlag.WORD
+A = RegexFlag.A
+B = RegexFlag.B
+D = RegexFlag.D
+E = RegexFlag.E
+F = RegexFlag.F
+I = RegexFlag.I
+L = RegexFlag.L
+M = RegexFlag.M
+P = RegexFlag.P
+R = RegexFlag.R
+S = RegexFlag.S
+U = RegexFlag.U
+V0 = RegexFlag.V0
+V1 = RegexFlag.V1
+W = RegexFlag.W
+X = RegexFlag.X
+T = RegexFlag.T
 
 DEFAULT_VERSION = VERSION1
 
@@ -336,7 +371,7 @@ def _compile_firstset(info, fs):
     "Compiles the firstset for the pattern."
     reverse = bool(info.flags & REVERSE)
     fs = _check_firstset(info, reverse, fs)
-    if not fs:
+    if not fs or isinstance(fs, AnyAll):
         return []
 
     # Compile the firstset.
@@ -350,20 +385,21 @@ def _check_firstset(info, reverse, fs):
     # If we ignore the case, for simplicity we won't build a firstset.
     members = set()
     case_flags = NOCASE
+    case_set = set()
+
     for i in fs:
         if isinstance(i, Character) and not i.positive:
             return None
 
-#        if i.case_flags:
-#            if isinstance(i, Character):
-#                if is_cased_i(info, i.value):
-#                    return []
-#            elif isinstance(i, SetBase):
-#                return []
+        # The case flags of an uncased character don't change what it matches.
+        if isinstance(i, SetBase) or (isinstance(i, Character) and
+          is_cased_i(info, i.value)):
+            case_set.add(i.case_flags)
+
         case_flags |= i.case_flags
         members.add(i.with_flags(case_flags=NOCASE))
 
-    if case_flags == (FULLCASE | IGNORECASE):
+    if len(case_set) > 1:
         return None
 
     # Build the firstset.
@@ -489,11 +525,13 @@ def parse_sequence(source, info):
                 else:
                     # It's not a quantifier. Maybe it's a fuzzy constraint.
                     constraints = parse_fuzzy(source, info, ch, case_flags)
+
                     if constraints:
                         # It _is_ a fuzzy constraint.
-                        apply_constraint(source, info, constraints, case_flags,
-                          saved_pos, sequence)
-                        sequence.append(None)
+                        if is_actually_fuzzy(constraints):
+                            apply_constraint(source, info, constraints, case_flags,
+                              saved_pos, sequence)
+                            sequence.append(None)
                     else:
                         # The element was just a literal.
                         sequence.append(Character(ord(ch),
@@ -507,6 +545,16 @@ def parse_sequence(source, info):
 
     sequence = [item for item in sequence if item is not None]
     return Sequence(sequence)
+
+def is_actually_fuzzy(constraints):
+    "Checks whether a fuzzy constraint is actually fuzzy."
+    if constraints.get("e") == (0, 0):
+        return False
+
+    if (constraints.get("s"), constraints.get("i"), constraints.get("d")) == ((0, 0), (0, 0), (0, 0)):
+        return False
+
+    return True
 
 def apply_quantifier(source, info, counts, case_flags, ch, saved_pos,
   sequence):
@@ -661,7 +709,7 @@ def parse_cost_constraint(source, constraints):
             if not max_inc:
                 max_cost -= 1
 
-            if max_cost < 0:
+            if not 0 <= max_cost <= 0xFFFFFFFF:
                 raise error("bad fuzzy cost limit", source.string, cost_pos)
 
             constraints[constraint] = 0, max_cost
@@ -751,7 +799,7 @@ def parse_cost_equation(source, constraints):
     if not max_inc:
         max_cost -= 1
 
-    if max_cost < 0:
+    if not 0 <= max_cost <= 0xFFFFFFFF:
         raise error("bad fuzzy cost limit", source.string, source.pos)
 
     cost["max"] = max_cost
@@ -857,6 +905,8 @@ def parse_paren(source, info):
         if ch == "&":
             # (?&...: a call to a named group.
             return parse_call_named_group(source, info, saved_pos_2)
+        if (ch == "+" or ch == "-") and source.peek() in DIGITS:
+            return parse_rel_call_group(source, info, ch, saved_pos_2)
 
         # (?...: probably a flags subpattern.
         source.pos = saved_pos_2
@@ -1034,14 +1084,21 @@ def parse_common(source, info):
     "Parses a common groups branch."
     # Capture group numbers in different branches can reuse the group numbers.
     initial_group_count = info.group_count
+    # The group numbers used so far in the current branch.
+    outer_branch_groups = info.branch_groups
+    info.branch_groups = set(outer_branch_groups)
     branches = [parse_sequence(source, info)]
     final_group_count = info.group_count
+    used_groups = info.branch_groups
     while source.match("|"):
         info.group_count = initial_group_count
+        info.branch_groups = set(outer_branch_groups)
         branches.append(parse_sequence(source, info))
         final_group_count = max(final_group_count, info.group_count)
+        used_groups |= info.branch_groups
 
     info.group_count = final_group_count
+    info.branch_groups = outer_branch_groups | used_groups
     source.expect(")")
 
     if len(branches) == 1:
@@ -1054,6 +1111,21 @@ def parse_call_group(source, info, ch, pos):
         group = "0"
     else:
         group = ch + source.get_while(DIGITS)
+
+    source.expect(")")
+
+    return CallGroup(info, group, pos)
+
+def parse_rel_call_group(source, info, ch, pos):
+    "Parses a relative call to a group."
+    digits = source.get_while(DIGITS)
+    if not digits:
+        raise error("missing relative group number", source.string, source.pos)
+
+    offset = int(digits)
+    group = info.group_count + offset if ch == "+" else info.group_count - offset + 1
+    if group <= 0:
+        raise error("invalid relative group number", source.string, source.pos)
 
     source.expect(")")
 
@@ -1103,6 +1175,11 @@ def parse_subpattern(source, info, flags_on, flags_off):
     "Parses a subpattern with scoped flags."
     saved_flags = info.flags
     info.flags = (info.flags | flags_on) & ~flags_off
+
+    # Ensure that there aren't multiple encoding flags set.
+    if info.flags & (ASCII | LOCALE | UNICODE):
+        info.flags = (info.flags & ~_ALL_ENCODINGS) | flags_on
+
     source.ignore_space = bool(info.flags & VERBOSE)
     try:
         subpattern = _parse_pattern(source, info)
@@ -1235,13 +1312,23 @@ def parse_escape(source, info, in_set):
         if not in_set:
             if info.flags & WORD:
                 value = WORD_POSITION_ESCAPES.get(ch)
+            elif info.flags & ASCII:
+                value = ASCII_POSITION_ESCAPES.get(ch)
+            elif info.flags & UNICODE:
+                value = UNICODE_POSITION_ESCAPES.get(ch)
             else:
                 value = POSITION_ESCAPES.get(ch)
 
             if value:
                 return value
 
-        value = CHARSET_ESCAPES.get(ch)
+        if info.flags & ASCII:
+            value = ASCII_CHARSET_ESCAPES.get(ch)
+        elif info.flags & UNICODE:
+            value = UNICODE_CHARSET_ESCAPES.get(ch)
+        else:
+            value = CHARSET_ESCAPES.get(ch)
+
         if value:
             return value
 
@@ -1380,11 +1467,26 @@ def parse_property(source, info, positive, in_set):
         prop_name, name = parse_property_name(source)
         if source.match("}"):
             # It's correctly delimited.
-            prop = lookup_property(prop_name, name, positive != negate, source)
+            if info.flags & ASCII:
+                encoding = ASCII_ENCODING
+            elif info.flags & UNICODE:
+                encoding = UNICODE_ENCODING
+            else:
+                encoding = 0
+
+            prop = lookup_property(prop_name, name, positive != negate, source,
+              encoding=encoding)
             return make_property(info, prop, in_set)
     elif ch and ch in "CLMNPSZ":
         # An abbreviated property, eg \pL.
-        prop = lookup_property(None, ch, positive, source)
+        if info.flags & ASCII:
+            encoding = ASCII_ENCODING
+        elif info.flags & UNICODE:
+            encoding = UNICODE_ENCODING
+        else:
+            encoding = 0
+
+        prop = lookup_property(None, ch, positive, source, encoding=encoding)
         return make_property(info, prop, in_set)
 
     # Not a property, so treat as a literal "p" or "P".
@@ -1634,7 +1736,7 @@ _POSIX_CLASSES = set('ALNUM DIGIT PUNCT XDIGIT'.split())
 
 _BINARY_VALUES = set('YES Y NO N TRUE T FALSE F'.split())
 
-def lookup_property(property, value, positive, source=None, posix=False):
+def lookup_property(property, value, positive, source=None, posix=False, encoding=0):
     "Looks up a property."
     # Normalise the names (which may still be lists).
     property = standardise_name(property) if property else None
@@ -1663,7 +1765,7 @@ def lookup_property(property, value, positive, source=None, posix=False):
 
             raise error("unknown property value", source.string, source.pos)
 
-        return Property((prop_id << 16) | val_id, positive)
+        return Property((prop_id << 16) | val_id, positive, encoding=encoding)
 
     # Only the value is provided.
     # It might be the name of a GC, script or block value.
@@ -1671,16 +1773,16 @@ def lookup_property(property, value, positive, source=None, posix=False):
         prop_id, value_dict = PROPERTIES.get(property)
         val_id = value_dict.get(value)
         if val_id is not None:
-            return Property((prop_id << 16) | val_id, positive)
+            return Property((prop_id << 16) | val_id, positive, encoding=encoding)
 
     # It might be the name of a binary property.
     prop = PROPERTIES.get(value)
     if prop:
         prop_id, value_dict = prop
         if set(value_dict) == _BINARY_VALUES:
-            return Property((prop_id << 16) | 1, positive)
+            return Property((prop_id << 16) | 1, positive, encoding=encoding)
 
-        return Property(prop_id << 16, not positive)
+        return Property(prop_id << 16, not positive, encoding=encoding)
 
     # It might be the name of a binary property starting with a prefix.
     if value.startswith("IS"):
@@ -1688,7 +1790,7 @@ def lookup_property(property, value, positive, source=None, posix=False):
         if prop:
             prop_id, value_dict = prop
             if "YES" in value_dict:
-                return Property((prop_id << 16) | 1, positive)
+                return Property((prop_id << 16) | 1, positive, encoding=encoding)
 
     # It might be the name of a script or block starting with a prefix.
     for prefix, property in (("IS", "SCRIPT"), ("IN", "BLOCK")):
@@ -1696,7 +1798,7 @@ def lookup_property(property, value, positive, source=None, posix=False):
             prop_id, value_dict = PROPERTIES.get(property)
             val_id = value_dict.get(value[2 : ])
             if val_id is not None:
-                return Property((prop_id << 16) | val_id, positive)
+                return Property((prop_id << 16) | val_id, positive, encoding=encoding)
 
     # Unknown property.
     if not source:
@@ -1832,6 +1934,7 @@ ZEROWIDTH_OP = 0x2
 FUZZY_OP = 0x4
 REVERSE_OP = 0x8
 REQUIRED_OP = 0x10
+ENCODING_OP_SHIFT = 5
 
 POS_TEXT = {False: "NON-MATCH", True: "MATCH"}
 CASE_TEXT = {NOCASE: "", IGNORECASE: " SIMPLE_IGNORE_CASE", FULLCASE: "",
@@ -1914,14 +2017,15 @@ class RegexBase:
 
 # Base class for zero-width nodes.
 class ZeroWidthBase(RegexBase):
-    def __init__(self, positive=True):
+    def __init__(self, positive=True, encoding=0):
         RegexBase.__init__(self)
         self.positive = bool(positive)
+        self.encoding = encoding
 
         self._key = self.__class__, self.positive
 
     def get_firstset(self, reverse):
-        return set([None])
+        return {None}
 
     def _compile(self, reverse, fuzzy):
         flags = 0
@@ -1931,11 +2035,12 @@ class ZeroWidthBase(RegexBase):
             flags |= FUZZY_OP
         if reverse:
             flags |= REVERSE_OP
+        flags |= self.encoding << ENCODING_OP_SHIFT
         return [(self._opcode, flags)]
 
     def dump(self, indent, reverse):
-        print("{}{} {}".format(INDENT * indent, self._op_name,
-          POS_TEXT[self.positive]))
+        print("{}{} {}{}".format(INDENT * indent, self._op_name,
+          POS_TEXT[self.positive], ["", " ASCII", " UNICODE"][self.encoding]))
 
     def max_width(self):
         return 0
@@ -1962,6 +2067,24 @@ class Any(RegexBase):
 class AnyAll(Any):
     _opcode = {False: OP.ANY_ALL, True: OP.ANY_ALL_REV}
     _op_name = "ANY_ALL"
+
+    def __init__(self):
+        self.positive = True
+        self.zerowidth = False
+        self.case_flags = 0
+
+        self._key = self.__class__, self.positive
+
+    def with_flags(self, positive=None, case_flags=None, zerowidth=None):
+        new = AnyAll()
+        if positive is not None:
+            new.positive = positive
+        if zerowidth is not None:
+            new.zerowidth = zerowidth
+        return new
+
+    def optimise(self, info, reverse, in_set=False):
+        return self
 
 class AnyU(Any):
     _opcode = {False: OP.ANY_U, True: OP.ANY_U_REV}
@@ -2108,7 +2231,7 @@ class Branch(RegexBase):
         for b in self.branches:
             fs |= b.get_firstset(reverse)
 
-        return fs or set([None])
+        return fs or {None}
 
     def _compile(self, reverse, fuzzy):
         if not self.branches:
@@ -2317,6 +2440,9 @@ class Branch(RegexBase):
         items = set()
         case_flags = NOCASE
         for b in branches:
+            if isinstance(b, (Character, SetBase)) and not b.positive:
+                return branches
+
             if isinstance(b, (Character, Property, SetBase)):
                 # Branch starts with a single character.
                 if b.case_flags != case_flags:
@@ -2448,10 +2574,27 @@ class CallGroup(RegexBase):
         self._key = self.__class__, self.group
 
     def remove_captures(self):
-        raise error("group reference not allowed", pattern, self.position)
+        raise error("group reference not allowed", self.pattern, self.position)
 
     def _compile(self, reverse, fuzzy):
-        return [(OP.GROUP_CALL, self.call_ref)]
+        # This call might be in a copy of a group that was made for a call with
+        # different features, in which case it must call a group with the
+        # features of that copy.
+        key = self.group, reverse, fuzzy
+        ref = self.info.call_refs.get(key)
+        if ref is None:
+            # There isn't a group with these features yet, so we'll need to
+            # make a copy of it.
+            ref = len(self.info.call_refs)
+            self.info.call_refs[key] = ref
+            if self.group == 0:
+                group = CallRef(ref, self.info.parsed)
+            else:
+                group = self.info.defined_groups[self.group][0]
+
+            self.info.additional_groups.append((group, reverse, fuzzy))
+
+        return [(OP.GROUP_CALL, ref)]
 
     def dump(self, indent, reverse):
         print("{}GROUP_CALL {}".format(INDENT * indent, self.group))
@@ -2505,7 +2648,10 @@ class Character(RegexBase):
         return self
 
     def get_firstset(self, reverse):
-        return set([self])
+        if (self.case_flags & FULLIGNORECASE) == FULLIGNORECASE:
+            raise _FirstSetError()
+
+        return {self}
 
     def has_simple_start(self):
         return True
@@ -3018,7 +3164,7 @@ class Group(RegexBase):
     def dump(self, indent, reverse):
         group = self.group
         if group < 0:
-            group = private_groups[group]
+            group = self.info.private_groups[group]
         print("{}GROUP {}".format(INDENT * indent, group))
         self.subpattern.dump(indent + 1, reverse)
 
@@ -3082,7 +3228,7 @@ class LookAround(RegexBase):
         if self.positive and self.behind == reverse:
             return self.subpattern.get_firstset(reverse)
 
-        return set([None])
+        return {None}
 
     def _compile(self, reverse, fuzzy):
         flags = 0
@@ -3183,8 +3329,7 @@ class LookAroundConditional(RegexBase):
             self.no_item.dump(indent + 1, reverse)
 
     def is_empty(self):
-        return (self.subpattern.is_empty() and self.yes_item.is_empty() or
-          self.no_item.is_empty())
+        return self.subpattern.is_empty() and self.yes_item.is_empty()
 
     def __eq__(self, other):
         return type(self) is type(other) and (self.subpattern, self.yes_item,
@@ -3211,24 +3356,26 @@ class Property(RegexBase):
       True): OP.PROPERTY_IGN_REV}
 
     def __init__(self, value, positive=True, case_flags=NOCASE,
-      zerowidth=False):
+      zerowidth=False, encoding=0):
         RegexBase.__init__(self)
         self.value = value
         self.positive = bool(positive)
         self.case_flags = CASE_FLAGS_COMBINATIONS[case_flags]
         self.zerowidth = bool(zerowidth)
+        self.encoding = encoding
 
         self._key = (self.__class__, self.value, self.positive,
           self.case_flags, self.zerowidth)
 
     def rebuild(self, positive, case_flags, zerowidth):
-        return Property(self.value, positive, case_flags, zerowidth)
+        return Property(self.value, positive, case_flags, zerowidth,
+          self.encoding)
 
     def optimise(self, info, reverse, in_set=False):
         return self
 
     def get_firstset(self, reverse):
-        return set([self])
+        return {self}
 
     def has_simple_start(self):
         return True
@@ -3241,13 +3388,15 @@ class Property(RegexBase):
             flags |= ZEROWIDTH_OP
         if fuzzy:
             flags |= FUZZY_OP
+        flags |= self.encoding << ENCODING_OP_SHIFT
         return [(self._opcode[self.case_flags, reverse], flags, self.value)]
 
     def dump(self, indent, reverse):
         prop = PROPERTY_NAMES[self.value >> 16]
         name, value = prop[0], prop[1][self.value & 0xFFFF]
-        print("{}PROPERTY {} {}:{}{}".format(INDENT * indent,
-          POS_TEXT[self.positive], name, value, CASE_TEXT[self.case_flags]))
+        print("{}PROPERTY {} {}:{}{}{}".format(INDENT * indent,
+          POS_TEXT[self.positive], name, value, CASE_TEXT[self.case_flags],
+          ["", " ASCII", " UNICODE"][self.encoding]))
 
     def matches(self, ch):
         return _regex.has_property_value(self.value, ch) == self.positive
@@ -3369,7 +3518,7 @@ class RefGroup(RegexBase):
         self._key = self.__class__, self.group, self.case_flags
 
     def remove_captures(self):
-        raise error("group reference not allowed", pattern, self.position)
+        raise error("group reference not allowed", self.pattern, self.position)
 
     def _compile(self, reverse, fuzzy):
         flags = 0
@@ -3477,7 +3626,7 @@ class Sequence(RegexBase):
                 return fs
             fs.discard(None)
 
-        return fs | set([None])
+        return fs | {None}
 
     def has_simple_start(self):
         return bool(self.items) and self.items[0].has_simple_start()
@@ -3624,7 +3773,7 @@ class SetBase(RegexBase):
           zerowidth).optimise(self.info, False)
 
     def get_firstset(self, reverse):
-        return set([self])
+        return {self}
 
     def has_simple_start(self):
         return True
@@ -3813,8 +3962,29 @@ class SetUnion(SetBase):
             if isinstance(m, SetUnion) and m.positive:
                 # Union in union.
                 items.extend(m.items)
+            elif isinstance(m, AnyAll) and self.positive:
+                return AnyAll()
             else:
                 items.append(m)
+
+        # Are there complementary properties?
+        properties = (set(), set())
+        nonmatch_characters = set()
+
+        for m in items:
+            if isinstance(m, Property):
+                properties[m.positive].add((m.value, m.case_flags, m.zerowidth))
+            elif isinstance(m, Character) and not m.positive:
+                nonmatch_characters.add(m.value)
+
+        # The union covers every character if it contains a property and
+        # its complement, or 2 different non-matching characters. A negated
+        # set then matches nothing, so leave it for the matcher.
+        if self.positive:
+            if properties[0] & properties[1]:
+                return AnyAll()
+            if len(nonmatch_characters) > 1:
+                return AnyAll()
 
         if len(items) == 1:
             i = items[0]
@@ -3850,8 +4020,13 @@ class SetUnion(SetBase):
                 flags |= POSITIVE_OP
             if len(values) == 1:
                 code.append((OP.CHARACTER, flags, values[0]))
-            else:
+            elif positive:
                 code.append((OP.STRING, flags, len(values)) + tuple(values))
+            else:
+                # A non-matching STRING member means 'none of these
+                # characters', not the union of the negations.
+                for value in values:
+                    code.append((OP.CHARACTER, flags, value))
 
         for m in others:
             code.extend(m.compile())
@@ -3909,6 +4084,9 @@ class String(RegexBase):
         self._key = self.__class__, self.characters, self.case_flags
 
     def get_firstset(self, reverse):
+        if (self.case_flags & FULLIGNORECASE) == FULLIGNORECASE:
+            raise _FirstSetError()
+
         if reverse:
             pos = -1
         else:
@@ -4000,6 +4178,31 @@ class Source:
         self.pos = 0
         self.ignore_space = False
         self.sep = string[ : 0]
+        self.is_space = str.isspace
+
+    def peek(self, override_ignore=False):
+        string = self.string
+        pos = self.pos
+
+        try:
+            if self.ignore_space and not override_ignore:
+                while True:
+                    if self.is_space(string[pos]):
+                        # Skip over the whitespace.
+                        pos += 1
+                    elif string[pos] == "#":
+                        # Skip over the comment to the end of the line.
+                        pos = string.index("\n", pos)
+                    else:
+                        break
+
+            return string[pos]
+        except IndexError:
+            # We've reached the end of the string.
+            return string[ : 0]
+        except ValueError:
+            # The comment extended to the end of the string.
+            return string[ : 0]
 
     def get(self, override_ignore=False):
         string = self.string
@@ -4008,7 +4211,7 @@ class Source:
         try:
             if self.ignore_space and not override_ignore:
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         # Skip over the whitespace.
                         pos += 1
                     elif string[pos] == "#":
@@ -4039,7 +4242,7 @@ class Source:
 
                 while len(substring) < count:
                     while True:
-                        if string[pos].isspace():
+                        if self.is_space(string[pos]):
                             # Skip over the whitespace.
                             pos += 1
                         elif string[pos] == "#":
@@ -4076,7 +4279,7 @@ class Source:
                 substring = []
 
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         # Skip over the whitespace.
                         pos += 1
                     elif string[pos] == "#":
@@ -4122,7 +4325,7 @@ class Source:
         try:
             if self.ignore_space:
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         # Skip over the whitespace.
                         pos += 1
                     elif string[pos] == "#":
@@ -4152,7 +4355,7 @@ class Source:
             try:
                 for c in substring:
                     while True:
-                        if string[pos].isspace():
+                        if self.is_space(string[pos]):
                             # Skip over the whitespace.
                             pos += 1
                         elif string[pos] == "#":
@@ -4194,7 +4397,7 @@ class Source:
         try:
             if self.ignore_space:
                 while True:
-                    if string[pos].isspace():
+                    if self.is_space(string[pos]):
                         pos += 1
                     elif string[pos] == "#":
                         pos = string.index("\n", pos)
@@ -4209,10 +4412,19 @@ class Source:
             # The comment extended to the end of the string.
             return True
 
+    def use_unicode_space(self, value):
+        if value:
+            self.is_space = str.isspace
+        else:
+            self.is_space = lambda c: c in " \t\n\r\f\v"
+
 class Info:
     "Info about the regular expression."
 
     def __init__(self, flags=0, char_type=None, kwargs={}):
+        if (flags & _ALL_VERSIONS) == _ALL_VERSIONS:
+            raise ValueError("VERSION0 and VERSION1 flags are mutually incompatible")
+
         flags |= DEFAULT_FLAGS[(flags & _ALL_VERSIONS) or DEFAULT_VERSION]
         self.flags = flags
         self.global_flags = flags
@@ -4227,6 +4439,7 @@ class Info:
         self.named_lists_used = {}
         self.open_groups = []
         self.open_group_count = {}
+        self.branch_groups = set()
         self.defined_groups = {}
         self.group_calls = []
         self.private_groups = {}
@@ -4236,6 +4449,10 @@ class Info:
         if group is None:
             while True:
                 self.group_count += 1
+                # Don't reuse a group number that's already used in this
+                # branch of a branch reset.
+                if self.group_count in self.branch_groups:
+                    continue
                 if name is None or self.group_count not in self.group_name:
                     break
 
@@ -4243,6 +4460,8 @@ class Info:
             if name:
                 self.group_index[name] = group
                 self.group_name[group] = name
+
+        self.branch_groups.add(group)
 
         if group in self.open_groups:
             # We have a nested named group. We'll assign it a private group
@@ -4312,6 +4531,7 @@ def _check_group_features(info, parsed):
 
     info.call_refs = call_refs
     info.additional_groups = additional_groups
+    info.parsed = parsed
 
 def _get_required_string(parsed, flags):
     "Gets the required string and related info of a parsed pattern."
@@ -4335,7 +4555,7 @@ def _get_required_string(parsed, flags):
     return req_offset, req_chars, req_flags
 
 class Scanner:
-    def __init__(self, lexicon, flags=0):
+    def __init__(self, lexicon, flags=0, timeout=None):
         self.lexicon = lexicon
 
         # Combine phrases into a compound pattern.
@@ -4344,6 +4564,7 @@ class Scanner:
             # Parse the regular expression.
             source = Source(phrase)
             info = Info(flags, source.char_type)
+            source.use_unicode_space(bool(info.flags & VERSION1))
             source.ignore_space = bool(info.flags & VERBOSE)
             parsed = _parse_pattern(source, info)
             if not source.at_end():
@@ -4406,7 +4627,7 @@ class Scanner:
         # PatternObject.
         self.scanner = _regex.compile(None, (flags & GLOBAL_FLAGS) | version,
           code, {}, {}, {}, [], req_offset, req_chars, req_flags,
-          len(patterns))
+          len(patterns), timeout)
 
     def scan(self, string):
         result = []
@@ -4455,6 +4676,9 @@ CHARACTER_ESCAPES = {
     "v": "\v",
 }
 
+ASCII_ENCODING = 1
+UNICODE_ENCODING = 2
+
 # Predefined character set escape sequences.
 CHARSET_ESCAPES = {
     "d": lookup_property(None, "Digit", True),
@@ -4466,6 +4690,25 @@ CHARSET_ESCAPES = {
     "W": lookup_property(None, "Word", False),
 }
 
+ASCII_CHARSET_ESCAPES = dict(CHARSET_ESCAPES)
+ASCII_CHARSET_ESCAPES.update({
+    "d": lookup_property(None, "Digit", True, encoding=ASCII_ENCODING),
+    "D": lookup_property(None, "Digit", False, encoding=ASCII_ENCODING),
+    "s": lookup_property(None, "Space", True, encoding=ASCII_ENCODING),
+    "S": lookup_property(None, "Space", False, encoding=ASCII_ENCODING),
+    "w": lookup_property(None, "Word", True, encoding=ASCII_ENCODING),
+    "W": lookup_property(None, "Word", False, encoding=ASCII_ENCODING),
+})
+UNICODE_CHARSET_ESCAPES = dict(CHARSET_ESCAPES)
+UNICODE_CHARSET_ESCAPES.update({
+    "d": lookup_property(None, "Digit", True, encoding=UNICODE_ENCODING),
+    "D": lookup_property(None, "Digit", False, encoding=UNICODE_ENCODING),
+    "s": lookup_property(None, "Space", True, encoding=UNICODE_ENCODING),
+    "S": lookup_property(None, "Space", False, encoding=UNICODE_ENCODING),
+    "w": lookup_property(None, "Word", True, encoding=UNICODE_ENCODING),
+    "W": lookup_property(None, "Word", False, encoding=UNICODE_ENCODING),
+})
+
 # Positional escape sequences.
 POSITION_ESCAPES = {
     "A": StartOfString(),
@@ -4475,7 +4718,22 @@ POSITION_ESCAPES = {
     "m": StartOfWord(),
     "M": EndOfWord(),
     "Z": EndOfString(),
+    "z": EndOfString(),
 }
+ASCII_POSITION_ESCAPES = dict(POSITION_ESCAPES)
+ASCII_POSITION_ESCAPES.update({
+    "b": Boundary(encoding=ASCII_ENCODING),
+    "B": Boundary(False, encoding=ASCII_ENCODING),
+    "m": StartOfWord(encoding=ASCII_ENCODING),
+    "M": EndOfWord(encoding=ASCII_ENCODING),
+})
+UNICODE_POSITION_ESCAPES = dict(POSITION_ESCAPES)
+UNICODE_POSITION_ESCAPES.update({
+    "b": Boundary(encoding=UNICODE_ENCODING),
+    "B": Boundary(False, encoding=UNICODE_ENCODING),
+    "m": StartOfWord(encoding=UNICODE_ENCODING),
+    "M": EndOfWord(encoding=UNICODE_ENCODING),
+})
 
 # Positional escape sequences when WORD flag set.
 WORD_POSITION_ESCAPES = dict(POSITION_ESCAPES)

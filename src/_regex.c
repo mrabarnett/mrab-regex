@@ -55,8 +55,11 @@
 #include "pyport.h"
 #include "pythread.h"
 
-typedef RE_UINT32 RE_CODE;
-typedef unsigned char BYTE;
+typedef uint32_t RE_CODE;
+typedef uint8_t BYTE;
+
+/* An unassigned codepoint. */
+#define UNASSIGNED_CODEPOINT 0x10FFFF
 
 /* Properties in the General Category. */
 #define RE_PROP_GC_CN ((RE_PROP_GC << 16) | RE_PROP_CN)
@@ -69,7 +72,7 @@ typedef unsigned char BYTE;
 #define RE_UNLIMITED (~(RE_CODE)0)
 
 /* The status of a . */
-typedef RE_UINT32 RE_STATUS_T;
+typedef uint32_t RE_STATUS_T;
 
 /* Whether to match concurrently, i.e. release the GIL while matching. */
 #define RE_CONC_NO 0
@@ -116,6 +119,7 @@ typedef RE_UINT32 RE_STATUS_T;
 #define RE_ERROR_NOT_BYTES -14 /* Not a bytestring. */
 #define RE_ERROR_BAD_TIMEOUT -15 /* "timeout" invalid. */
 #define RE_ERROR_TIMED_OUT -16 /* Matching has timed out. */
+#define RE_ERROR_INVALID_BYTESTRING -17 /* Invalid bytestring. */
 
 /* Node bitflags. */
 #define RE_POSITIVE_OP 0x1
@@ -156,6 +160,11 @@ typedef RE_UINT32 RE_STATUS_T;
 
 /* Various flags stored in a node status member. */
 #define RE_STATUS_SHIFT 11
+
+#define RE_ENCODING_SHIFT 16
+#define ASCII_ENCODING 1
+#define UNICODE_ENCODING 2
+#define ENCODING_KIND(NODE) (((NODE)->status >> RE_ENCODING_SHIFT) & 0x3)
 
 #define RE_STATUS_FUZZY (RE_FUZZY_OP << RE_STATUS_SHIFT)
 #define RE_STATUS_REVERSE (RE_REVERSE_OP << RE_STATUS_SHIFT)
@@ -203,10 +212,10 @@ static char copyright[] =
     " RE 2.3.0 Copyright (c) 1997-2002 by Secret Labs AB ";
 
 /* The exception to raise on error. */
-static PyObject* error_exception;
+static PyObject* error_exception = NULL;
 
 /* The dictionary of Unicode properties. */
-static PyObject* property_dict;
+static PyObject* property_dict = NULL;
 
 typedef struct RE_State* RE_StatePtr;
 
@@ -236,19 +245,19 @@ typedef struct RE_LocaleInfo {
 
 /* Handlers for ASCII, locale and Unicode. */
 typedef struct RE_EncodingTable {
-    BOOL (*has_property)(RE_LocaleInfo* locale_info, RE_CODE property, Py_UCS4
+    bool (*has_property)(RE_LocaleInfo* locale_info, RE_CODE property, Py_UCS4
       ch);
-    BOOL (*at_boundary)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*at_word_start)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*at_word_end)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*at_default_boundary)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*at_default_word_start)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*at_default_word_end)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*at_grapheme_boundary)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*is_line_sep)(Py_UCS4 ch);
-    BOOL (*at_line_start)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*at_line_end)(RE_StatePtr state, Py_ssize_t text_pos);
-    BOOL (*possible_turkic)(RE_LocaleInfo* locale_info, Py_UCS4 ch);
+    bool (*at_boundary)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*at_word_start)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*at_word_end)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*at_default_boundary)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*at_default_word_start)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*at_default_word_end)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*at_grapheme_boundary)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*is_line_sep)(Py_UCS4 ch);
+    bool (*at_line_start)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*at_line_end)(RE_StatePtr state, Py_ssize_t text_pos);
+    bool (*possible_turkic)(RE_LocaleInfo* locale_info, Py_UCS4 ch);
     int (*all_cases)(RE_LocaleInfo* locale_info, Py_UCS4 ch, Py_UCS4*
       codepoints);
     Py_UCS4 (*simple_case_fold)(RE_LocaleInfo* locale_info, Py_UCS4 ch);
@@ -296,15 +305,15 @@ typedef struct RE_Node {
     size_t value_count;
     RE_CODE* values;
     RE_STATUS_T status;
-    RE_UINT8 op;
-    BOOL match;
+    uint8_t op;
+    bool match;
 } RE_Node;
 
 /* Span of a guard (inclusive range). */
 typedef struct RE_GuardSpan {
     Py_ssize_t low;
     Py_ssize_t high;
-    BOOL protect;
+    bool protect;
 } RE_GuardSpan;
 
 /* Spans guarded against further matching. */
@@ -331,6 +340,7 @@ typedef struct RE_RepeatData {
     size_t count;
     Py_ssize_t start;
     size_t capture_change;
+    bool active;
 } RE_RepeatData;
 
 /* Guards for fuzzy sections. */
@@ -343,15 +353,15 @@ typedef struct RE_FuzzyGuards {
 typedef struct RE_GroupInfo {
     Py_ssize_t end_index;
     RE_Node* node;
-    BOOL referenced;
-    BOOL has_name;
+    bool referenced;
+    bool has_name;
 } RE_GroupInfo;
 
 /* Info about a call_ref. */
 typedef struct RE_CallRefInfo {
     RE_Node* node;
-    BOOL defined;
-    BOOL used;
+    bool defined;
+    bool used;
 } RE_CallRefInfo;
 
 /* Info about a repeat. */
@@ -365,8 +375,8 @@ typedef struct RE_StringInfo {
     void* characters; /* Pointer to the characters of the string. */
     Py_ssize_t length; /* Length of the string. */
     Py_ssize_t charsize; /* Size of the characters in the string. */
-    BOOL is_unicode; /* Whether the string is Unicode. */
-    BOOL should_release; /* Whether the buffer should be released. */
+    bool is_unicode; /* Whether the string is Unicode. */
+    bool should_release; /* Whether the buffer should be released. */
 } RE_StringInfo;
 
 /* Info about where the next match was found, starting from a certain search
@@ -381,7 +391,7 @@ typedef struct {
 } RE_SearchPosition;
 
 typedef struct RE_FuzzyChange {
-    RE_UINT8 type;
+    uint8_t type;
     Py_ssize_t pos;
 } RE_FuzzyChange;
 
@@ -471,6 +481,8 @@ typedef struct RE_State {
     Py_ssize_t lastgroup;
     /* Info about the repeats. */
     RE_RepeatData* repeats;
+    size_t active_repeat_count;
+    size_t* active_repeat_indexes;
     Py_ssize_t search_anchor; /* Where the last match finished. */
     Py_ssize_t match_pos; /* The start position of the match. */
     Py_ssize_t text_pos; /* The current position of the match. */
@@ -503,6 +515,7 @@ typedef struct RE_State {
     /* The group call guards. */
     RE_GuardList* group_call_guard_list;
     RE_FuzzyChangesList fuzzy_changes;
+    RE_FuzzyChangesList best_fuzzy_changes;
     RE_SearchPosition search_positions[MAX_SEARCH_POSITIONS]; /* Where the search matches next. */
     size_t capture_change; /* Incremented every time a captive group changes. */
     Py_ssize_t req_pos; /* The position where the required string matched. */
@@ -511,19 +524,19 @@ typedef struct RE_State {
     clock_t start_time; /* The clock time when matching started. */
     int partial_side; /* The side that could truncate in a partial match. */
     /* Various flags. */
-    RE_UINT16 iterations; /* The number of iterations the matching engine has performed since checking for KeyboardInterrupt. */
-    BOOL is_unicode; /* Whether the string to be matched is Unicode. */
-    BOOL should_release; /* Whether the buffer should be released. */
-    BOOL overlapped; /* Whether the matches can be overlapped. */
-    BOOL reverse; /* Whether it's a reverse pattern. */
-    BOOL visible_captures; /* Whether the 'captures' method will be visible. */
-    BOOL version_0; /* Whether to perform version_0 behaviour (same as re module). */
-    BOOL must_advance; /* Whether the end of the match must advance past its start. */
-    BOOL is_multithreaded; /* Whether to release the GIL while matching. */
-    BOOL too_few_errors; /* Whether there were too few fuzzy errors. */
-    BOOL match_all; /* Whether to match all of the string ('fullmatch'). */
-    BOOL found_match; /* Whether a POSIX match has been found. */
-    BOOL is_fuzzy; /* Whether the pattern is fuzzy. */
+    uint16_t iterations; /* The number of iterations the matching engine has performed since checking for KeyboardInterrupt. */
+    bool is_unicode; /* Whether the string to be matched is Unicode. */
+    bool should_release; /* Whether the buffer should be released. */
+    bool overlapped; /* Whether the matches can be overlapped. */
+    bool reverse; /* Whether it's a reverse pattern. */
+    bool visible_captures; /* Whether the 'captures' method will be visible. */
+    bool version_0; /* Whether to perform version_0 behaviour (same as re module). */
+    bool must_advance; /* Whether the end of the match must advance past its start. */
+    bool is_multithreaded; /* Whether to release the GIL while matching. */
+    bool too_few_errors; /* Whether there were too few fuzzy errors. */
+    bool match_all; /* Whether to match all of the string ('fullmatch'). */
+    bool found_match; /* Whether a POSIX match has been found. */
+    bool is_fuzzy; /* Whether the pattern is fuzzy. */
 } RE_State;
 
 /* The PatternObject created from a regular expression. */
@@ -575,8 +588,11 @@ typedef struct PatternObject {
     PyObject* required_chars;
     Py_ssize_t req_flags;
     RE_Node* req_string; /* The required string. */
-    BOOL is_fuzzy; /* Whether it's a fuzzy pattern. */
-    BOOL do_search_start; /* Whether to do an initial search. */
+    bool is_fuzzy; /* Whether it's a fuzzy pattern. */
+    bool do_search_start; /* Whether to do an initial search. */
+    #if defined(Py_GIL_DISABLED)
+    PyMutex mutex;
+    #endif
 } PatternObject;
 
 /* The MatchObject created when a match is found. */
@@ -597,7 +613,7 @@ typedef struct MatchObject {
     PyObject* regs;
     size_t fuzzy_counts[RE_FUZZY_COUNT];
     RE_FuzzyChange* fuzzy_changes;
-    BOOL partial; /* Whether it's a partial match. */
+    bool partial; /* Whether it's a partial match. */
 } MatchObject;
 
 /* The ScannerObject. */
@@ -624,7 +640,7 @@ typedef struct SplitterObject {
 typedef struct CaptureObject {
     PyObject_HEAD
     Py_ssize_t group_index;
-    MatchObject** match_indirect;
+    MatchObject* match;
 } CaptureObject;
 
 /* Info used when compiling a pattern to nodes. */
@@ -637,15 +653,15 @@ typedef struct RE_CompileArgs {
     RE_Node* end; /* The end node. */
     size_t repeat_depth; /* The nesting depth of the repeat. */
     size_t visible_capture_count; /* The number of capture groups that are visible (not hidden in (?(DEFINE)...). */
-    BOOL forward; /* Whether it's a forward (not reverse) pattern. */
-    BOOL visible_captures; /* Whether all of the captures will be visible. */
-    BOOL has_captures; /* Whether the pattern has capture groups. */
-    BOOL is_fuzzy; /* Whether the pattern (or some part of it) is fuzzy. */
-    BOOL within_fuzzy; /* Whether the subpattern is within a fuzzy section. */
-    BOOL has_groups; /* Whether the subpattern contains captures. */
-    BOOL has_repeats; /* Whether the subpattern contains repeats. */
-    BOOL in_define; /* Whether we're in (?(DEFINE)...). */
-    BOOL all_atomic; /* The sequence consists only of atomic items. */
+    bool forward; /* Whether it's a forward (not reverse) pattern. */
+    bool visible_captures; /* Whether all of the captures will be visible. */
+    bool has_captures; /* Whether the pattern has capture groups. */
+    bool is_fuzzy; /* Whether the pattern (or some part of it) is fuzzy. */
+    bool within_fuzzy; /* Whether the subpattern is within a fuzzy section. */
+    bool has_groups; /* Whether the subpattern contains captures. */
+    bool has_repeats; /* Whether the subpattern contains repeats. */
+    bool in_define; /* Whether we're in (?(DEFINE)...). */
+    bool all_atomic; /* The sequence consists only of atomic items. */
 } RE_CompileArgs;
 
 /* The string slices which will be concatenated to make the result string of
@@ -658,8 +674,8 @@ typedef struct RE_CompileArgs {
 typedef struct RE_JoinInfo {
     PyObject* list; /* The list of slices if there are more than 2 of them. */
     PyObject* item; /* The slice if there is only 1 of them. */
-    BOOL reversed; /* Whether the slices have been found in reverse order. */
-    BOOL is_unicode; /* Whether the string is Unicode. */
+    bool reversed; /* Whether the slices have been found in reverse order. */
+    bool is_unicode; /* Whether the string is Unicode. */
 } RE_JoinInfo;
 
 /* Info about fuzzy matching. */
@@ -672,9 +688,9 @@ typedef struct {
     int folded_len;
     int new_gfolded_pos;
     int new_group_pos;
-    RE_UINT8 fuzzy_type;
-    RE_INT8 step;
-    BOOL permit_insertion;
+    uint8_t fuzzy_type;
+    int8_t step;
+    bool permit_insertion;
 } RE_FuzzyData;
 
 typedef struct RE_BestEntry {
@@ -793,77 +809,62 @@ static void* bytes4_point_to(void* text, Py_ssize_t pos) {
 }
 
 /* Default for whether a position is on a word boundary. */
-static BOOL at_boundary_always(RE_State* state, Py_ssize_t text_pos) {
-    return TRUE;
+static bool at_boundary_always(RE_State* state, Py_ssize_t text_pos) {
+    return true;
 }
 
-/* Converts a BOOL to success/failure. */
-Py_LOCAL_INLINE(int) bool_as_status(BOOL value) {
+/* Converts a bool to success/failure. */
+Py_LOCAL_INLINE(int) bool_as_status(bool value) {
     return value ? RE_ERROR_SUCCESS : RE_ERROR_FAILURE;
 }
 
 /* ASCII-specific. */
 
-Py_LOCAL_INLINE(BOOL) unicode_has_property(RE_CODE property, Py_UCS4 ch);
+Py_LOCAL_INLINE(bool) unicode_has_property(RE_CODE property, Py_UCS4 ch);
 
 /* Checks whether a character has a property. */
-Py_LOCAL_INLINE(BOOL) ascii_has_property(RE_CODE property, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) ascii_has_property(RE_CODE property, Py_UCS4 ch) {
     if (ch > RE_ASCII_MAX) {
-        /* Outside the ASCII range. */
-        RE_UINT32 value;
-
-        value = property & 0xFFFF;
-
-        return value == 0;
+        /* Treat it as an unassigned codepoint. */
+        ch = UNASSIGNED_CODEPOINT;
     }
 
     return unicode_has_property(property, ch);
 }
 
 /* Checks whether a character has a property, ignoring case. */
-Py_LOCAL_INLINE(BOOL) ascii_has_property_ign(RE_CODE property, Py_UCS4 ch) {
-    RE_UINT32 prop;
-
-    prop = property >> 16;
-
-    /* We are working with ASCII. */
-    if (property == RE_PROP_GC_LU || property == RE_PROP_GC_LL || property ==
-      RE_PROP_GC_LT) {
-        RE_UINT32 value;
-
-        value = re_get_general_category(ch);
-
-        return value == RE_PROP_LU || value == RE_PROP_LL || value ==
-          RE_PROP_LT;
-    } else if (prop == RE_PROP_UPPERCASE || prop == RE_PROP_LOWERCASE)
-        return (BOOL)re_get_cased(ch);
+Py_LOCAL_INLINE(bool) ascii_has_property_ign(RE_CODE property, Py_UCS4 ch) {
+    if (ch > RE_ASCII_MAX) {
+        /* Treat it as an unassigned codepoint. */
+        ch = UNASSIGNED_CODEPOINT;
+    }
 
     /* The property is case-insensitive. */
     return ascii_has_property(property, ch);
 }
 
 /* Wrapper for calling 'ascii_has_property' via a pointer. */
-static BOOL ascii_has_property_wrapper(RE_LocaleInfo* locale_info, RE_CODE
+static bool ascii_has_property_wrapper(RE_LocaleInfo* locale_info, RE_CODE
   property, Py_UCS4 ch) {
     return ascii_has_property(property, ch);
 }
 
 /* Checks whether there's a word character to the left. */
-Py_LOCAL_INLINE(BOOL) ascii_word_left(RE_State* state, Py_ssize_t text_pos) {
+Py_LOCAL_INLINE(bool) ascii_word_left(RE_State* state, Py_ssize_t text_pos) {
     return text_pos > state->text_start && ascii_has_property(RE_PROP_WORD,
       state->char_at(state->text, text_pos - 1));
 }
 
 /* Checks whether there's a word character to the right. */
-Py_LOCAL_INLINE(BOOL) ascii_word_right(RE_State* state, Py_ssize_t text_pos) {
+Py_LOCAL_INLINE(bool) ascii_word_right(RE_State* state, Py_ssize_t text_pos) {
     return text_pos < state->text_end && ascii_has_property(RE_PROP_WORD,
       state->char_at(state->text, text_pos));
 }
 
 /* Checks whether a position is on a word boundary. */
-static BOOL ascii_at_boundary(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool ascii_at_boundary(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = ascii_word_left(state, text_pos);
     right = ascii_word_right(state, text_pos);
@@ -872,9 +873,9 @@ static BOOL ascii_at_boundary(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a position is at the start of a word. */
-static BOOL ascii_at_word_start(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool ascii_at_word_start(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = ascii_word_left(state, text_pos);
     right = ascii_word_right(state, text_pos);
@@ -883,9 +884,9 @@ static BOOL ascii_at_word_start(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a position is at the end of a word. */
-static BOOL ascii_at_word_end(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool ascii_at_word_end(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = ascii_word_left(state, text_pos);
     right = ascii_word_right(state, text_pos);
@@ -894,22 +895,22 @@ static BOOL ascii_at_word_end(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a character is a line separator. */
-static BOOL ascii_is_line_sep(Py_UCS4 ch) {
+static bool ascii_is_line_sep(Py_UCS4 ch) {
     return 0x0A <= ch && ch <= 0x0D;
 }
 
 /* Checks whether a position is at the start of a line. */
-static BOOL ascii_at_line_start(RE_State* state, Py_ssize_t text_pos) {
+static bool ascii_at_line_start(RE_State* state, Py_ssize_t text_pos) {
     Py_UCS4 ch;
 
     if (text_pos <= state->text_start)
-        return TRUE;
+        return true;
 
     ch = state->char_at(state->text, text_pos - 1);
 
     if (ch == 0x0D) {
         if (text_pos >= state->text_end)
-            return TRUE;
+            return true;
 
         /* No line break inside CRLF. */
         return state->char_at(state->text, text_pos) != 0x0A;
@@ -919,17 +920,17 @@ static BOOL ascii_at_line_start(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a position is at the end of a line. */
-static BOOL ascii_at_line_end(RE_State* state, Py_ssize_t text_pos) {
+static bool ascii_at_line_end(RE_State* state, Py_ssize_t text_pos) {
     Py_UCS4 ch;
 
     if (text_pos >= state->text_end)
-        return TRUE;
+        return true;
 
     ch = state->char_at(state->text, text_pos);
 
     if (ch == 0x0A) {
         if (text_pos <= state->text_start)
-            return TRUE;
+            return true;
 
         /* No line break inside CRLF. */
         return state->char_at(state->text, text_pos - 1) != 0x0D;
@@ -941,8 +942,8 @@ static BOOL ascii_at_line_end(RE_State* state, Py_ssize_t text_pos) {
 /* Checks whether a character could be Turkic (variants of I/i). For ASCII, it
  * won't be.
  */
-static BOOL ascii_possible_turkic(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
-    return FALSE;
+static bool ascii_possible_turkic(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+    return false;
 }
 
 /* Gets all the cases of a character. */
@@ -1025,61 +1026,61 @@ static RE_EncodingTable ascii_encoding = {
 /* Locale-specific. */
 
 /* Checks whether a character has the 'alnum' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_isalnum(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_isalnum(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_ALNUM) != 0;
 }
 
 /* Checks whether a character has the 'alpha' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_isalpha(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_isalpha(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_ALPHA) != 0;
 }
 
 /* Checks whether a character has the 'cntrl' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_iscntrl(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_iscntrl(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_CNTRL) != 0;
 }
 
 /* Checks whether a character has the 'digit' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_isdigit(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_isdigit(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_DIGIT) != 0;
 }
 
 /* Checks whether a character has the 'graph' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_isgraph(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_isgraph(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_GRAPH) != 0;
 }
 
 /* Checks whether a character has the 'lower' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_islower(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_islower(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_LOWER) != 0;
 }
 
 /* Checks whether a character has the 'print' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_isprint(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_isprint(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_PRINT) != 0;
 }
 
 /* Checks whether a character has the 'punct' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_ispunct(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_ispunct(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_PUNCT) != 0;
 }
 
 /* Checks whether a character has the 'space' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_isspace(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_isspace(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_SPACE) != 0;
 }
 
 /* Checks whether a character has the 'upper' property in the given locale. */
-Py_LOCAL_INLINE(BOOL) locale_isupper(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) locale_isupper(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch <= RE_LOCALE_MAX && (locale_info->properties[ch] &
       RE_LOCALE_UPPER) != 0;
 }
@@ -1097,10 +1098,10 @@ Py_LOCAL_INLINE(Py_UCS4) locale_toupper(RE_LocaleInfo* locale_info, Py_UCS4 ch)
 }
 
 /* Checks whether a character has a property. */
-Py_LOCAL_INLINE(BOOL) locale_has_property(RE_LocaleInfo* locale_info, RE_CODE
+Py_LOCAL_INLINE(bool) locale_has_property(RE_LocaleInfo* locale_info, RE_CODE
   property, Py_UCS4 ch) {
-    RE_UINT32 value;
-    RE_UINT32 v;
+    uint32_t value;
+    uint32_t v;
 
     value = property & 0xFFFF;
 
@@ -1197,9 +1198,9 @@ Py_LOCAL_INLINE(BOOL) locale_has_property(RE_LocaleInfo* locale_info, RE_CODE
 }
 
 /* Checks whether a character has a property, ignoring case. */
-Py_LOCAL_INLINE(BOOL) locale_has_property_ign(RE_LocaleInfo* locale_info,
+Py_LOCAL_INLINE(bool) locale_has_property_ign(RE_LocaleInfo* locale_info,
   RE_CODE property, Py_UCS4 ch) {
-    RE_UINT32 prop;
+    uint32_t prop;
 
     prop = property >> 16;
 
@@ -1216,28 +1217,28 @@ Py_LOCAL_INLINE(BOOL) locale_has_property_ign(RE_LocaleInfo* locale_info,
 }
 
 /* Wrapper for calling 'locale_has_property' via a pointer. */
-static BOOL locale_has_property_wrapper(RE_LocaleInfo* locale_info, RE_CODE
+static bool locale_has_property_wrapper(RE_LocaleInfo* locale_info, RE_CODE
   property, Py_UCS4 ch) {
     return locale_has_property(locale_info, property, ch);
 }
 
 /* Checks whether there's a word character to the left. */
-Py_LOCAL_INLINE(BOOL) locale_word_left(RE_State* state, Py_ssize_t text_pos) {
+Py_LOCAL_INLINE(bool) locale_word_left(RE_State* state, Py_ssize_t text_pos) {
     return text_pos > state->text_start && locale_has_property(state->locale_info,
       RE_PROP_WORD, state->char_at(state->text, text_pos - 1));
 }
 
 /* Checks whether there's a word character to the right. */
-Py_LOCAL_INLINE(BOOL) locale_word_right(RE_State* state, Py_ssize_t text_pos) {
+Py_LOCAL_INLINE(bool) locale_word_right(RE_State* state, Py_ssize_t text_pos) {
     return text_pos < state->text_end &&
       locale_has_property(state->locale_info, RE_PROP_WORD,
       state->char_at(state->text, text_pos));
 }
 
 /* Checks whether a position is on a word boundary. */
-static BOOL locale_at_boundary(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool locale_at_boundary(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = locale_word_left(state, text_pos);
     right = locale_word_right(state, text_pos);
@@ -1246,9 +1247,9 @@ static BOOL locale_at_boundary(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a position is at the start of a word. */
-static BOOL locale_at_word_start(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool locale_at_word_start(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = locale_word_left(state, text_pos);
     right = locale_word_right(state, text_pos);
@@ -1257,9 +1258,9 @@ static BOOL locale_at_word_start(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a position is at the end of a word. */
-static BOOL locale_at_word_end(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool locale_at_word_end(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = locale_word_left(state, text_pos);
     right = locale_word_right(state, text_pos);
@@ -1268,7 +1269,7 @@ static BOOL locale_at_word_end(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a character could be Turkic (variants of I/i). */
-static BOOL locale_possible_turkic(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+static bool locale_possible_turkic(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return locale_toupper(locale_info, ch) == 'I' ||
       locale_tolower(locale_info, ch) == 'i';
 }
@@ -1362,36 +1363,36 @@ static RE_EncodingTable locale_encoding = {
 /* Unicode-specific. */
 
 /* Checks whether a Unicode character has a property. */
-Py_LOCAL_INLINE(BOOL) unicode_has_property(RE_CODE property, Py_UCS4 ch) {
-    RE_UINT32 prop;
-    RE_UINT32 value;
-    RE_UINT32 v;
+Py_LOCAL_INLINE(bool) unicode_has_property(RE_CODE property, Py_UCS4 ch) {
+    uint32_t prop;
+    uint32_t value;
+    uint32_t v;
 
     prop = property >> 16;
     if (prop >= sizeof(re_get_property) / sizeof(re_get_property[0]))
-        return FALSE;
+        return false;
 
     value = property & 0xFFFF;
 
     if (prop == RE_PROP_SCX) {
         int count;
-        RE_UINT8 scripts[RE_MAX_SCX];
+        uint8_t scripts[RE_MAX_SCX];
         int i;
 
         count = re_get_script_extensions(ch, scripts);
 
         for (i = 0; i < count; i++) {
             if (scripts[i] == value)
-                return TRUE;
+                return true;
         }
 
-        return FALSE;
+        return false;
     }
 
     v = re_get_property[prop](ch);
 
     if (v == value)
-        return TRUE;
+        return true;
 
     if (prop == RE_PROP_GC) {
         switch (value) {
@@ -1416,53 +1417,53 @@ Py_LOCAL_INLINE(BOOL) unicode_has_property(RE_CODE property, Py_UCS4 ch) {
         }
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Checks whether a character has a property, ignoring case. */
-Py_LOCAL_INLINE(BOOL) unicode_has_property_ign(RE_CODE property, Py_UCS4 ch) {
-    RE_UINT32 prop;
+Py_LOCAL_INLINE(bool) unicode_has_property_ign(RE_CODE property, Py_UCS4 ch) {
+    uint32_t prop;
 
     prop = property >> 16;
 
     if (property == RE_PROP_GC_LU || property == RE_PROP_GC_LL || property ==
       RE_PROP_GC_LT) {
-        RE_UINT32 value;
+        uint32_t value;
 
         value = re_get_general_category(ch);
 
         return value == RE_PROP_LU || value == RE_PROP_LL || value ==
           RE_PROP_LT;
     } else if (prop == RE_PROP_UPPERCASE || prop == RE_PROP_LOWERCASE)
-        return (BOOL)re_get_cased(ch);
+        return (bool)re_get_cased(ch);
 
     /* The property is case-insensitive. */
     return unicode_has_property(property, ch);
 }
 
 /* Wrapper for calling 'unicode_has_property' via a pointer. */
-static BOOL unicode_has_property_wrapper(RE_LocaleInfo* locale_info, RE_CODE
+static bool unicode_has_property_wrapper(RE_LocaleInfo* locale_info, RE_CODE
   property, Py_UCS4 ch) {
     return unicode_has_property(property, ch);
 }
 
 /* Checks whether there's a word character to the left. */
-Py_LOCAL_INLINE(BOOL) unicode_word_left(RE_State* state, Py_ssize_t text_pos) {
+Py_LOCAL_INLINE(bool) unicode_word_left(RE_State* state, Py_ssize_t text_pos) {
     return text_pos > state->text_start && unicode_has_property(RE_PROP_WORD,
       state->char_at(state->text, text_pos - 1));
 }
 
 /* Checks whether there's a word character to the right. */
-Py_LOCAL_INLINE(BOOL) unicode_word_right(RE_State* state, Py_ssize_t text_pos)
+Py_LOCAL_INLINE(bool) unicode_word_right(RE_State* state, Py_ssize_t text_pos)
   {
     return text_pos < state->text_end && unicode_has_property(RE_PROP_WORD,
       state->char_at(state->text, text_pos));
 }
 
 /* Checks whether a position is on a word boundary. */
-static BOOL unicode_at_boundary(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool unicode_at_boundary(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = unicode_word_left(state, text_pos);
     right = unicode_word_right(state, text_pos);
@@ -1471,9 +1472,9 @@ static BOOL unicode_at_boundary(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a position is at the start of a word. */
-static BOOL unicode_at_word_start(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool unicode_at_word_start(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = unicode_word_left(state, text_pos);
     right = unicode_word_right(state, text_pos);
@@ -1482,30 +1483,32 @@ static BOOL unicode_at_word_start(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a position is at the end of a word. */
-static BOOL unicode_at_word_end(RE_State* state, Py_ssize_t text_pos) {
-    BOOL left;
-    BOOL right;
+static bool unicode_at_word_end(RE_State* state, Py_ssize_t text_pos) {
+    bool left;
+    bool right;
 
     left = unicode_word_left(state, text_pos);
     right = unicode_word_right(state, text_pos);
 
     return left && !right;
 }
+#if 0
+/* Not currently used. See rule WB5a of 'unicode_at_default_boundary' below. */
 
 /* Checks whether a character is a Unicode vowel.
  *
  * Only a limited number are treated as vowels.
  */
-Py_LOCAL_INLINE(BOOL) is_unicode_vowel(Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) is_unicode_vowel(Py_UCS4 ch) {
     switch (Py_UNICODE_TOLOWER(ch)) {
     case 'a': case 0xE0: case 0xE1: case 0xE2:
     case 'e': case 0xE8: case 0xE9: case 0xEA:
     case 'i': case 0xEC: case 0xED: case 0xEE:
     case 'o': case 0xF2: case 0xF3: case 0xF4:
     case 'u': case 0xF9: case 0xFA: case 0xFB:
-        return TRUE;
+        return true;
     default:
-        return FALSE;
+        return false;
     }
 }
 
@@ -1514,16 +1517,22 @@ Py_LOCAL_INLINE(BOOL) is_unicode_vowel(Py_UCS4 ch) {
  * This could be U+0027 (APOSTROPHE) or U+2019 (RIGHT SINGLE QUOTATION MARK /
  * curly apostrophe).
  */
-static BOOL is_unicode_apostrophe(Py_UCS4 ch) {
+static bool is_unicode_apostrophe(Py_UCS4 ch) {
     return ch == 0x27 || ch == 0x2019;
 }
+#endif
 
-Py_LOCAL_INLINE(BOOL) IS_AHLETTER(RE_UINT32 v) {
+Py_LOCAL_INLINE(bool) IS_AHLETTER(uint32_t v) {
     return v == RE_WBREAK_ALETTER || v == RE_WBREAK_HEBREWLETTER;
 }
 
-Py_LOCAL_INLINE(BOOL) IS_MIDNUMLETQ(RE_UINT32 v) {
+Py_LOCAL_INLINE(bool) IS_MIDNUMLETQ(uint32_t v) {
     return v == RE_WBREAK_MIDNUMLET || v == RE_WBREAK_SINGLEQUOTE;
+}
+
+Py_LOCAL_INLINE(bool) IS_EXTEND_FORMAT_ZWJ(uint32_t v) {
+    return v == RE_WBREAK_EXTEND || v == RE_WBREAK_FORMAT ||
+      v == RE_WBREAK_ZWJ;
 }
 
 /* Checks whether a position is on a default word boundary.
@@ -1531,15 +1540,14 @@ Py_LOCAL_INLINE(BOOL) IS_MIDNUMLETQ(RE_UINT32 v) {
  * The rules are defined here:
  * https://www.unicode.org/reports/tr29/#Default_Word_Boundaries
  */
-static BOOL unicode_at_default_boundary(RE_State* state, Py_ssize_t text_pos) {
+static bool unicode_at_default_boundary(RE_State* state, Py_ssize_t text_pos) {
     Py_UCS4 (*char_at)(void* text, Py_ssize_t pos);
     Py_ssize_t left_pos;
     Py_ssize_t right_pos;
     Py_UCS4 left_char;
     Py_UCS4 right_char;
-    RE_UINT32 left_prop;
-    RE_UINT32 right_prop;
-    Py_ssize_t pos;
+    uint32_t left_prop;
+    uint32_t right_prop;
 
     /* Break at the start and end of text, unless the text is empty. */
     /* WB1 and WB2 */
@@ -1562,204 +1570,239 @@ static BOOL unicode_at_default_boundary(RE_State* state, Py_ssize_t text_pos) {
     right_prop = re_get_word_break(right_char);
 
     if (left_prop == RE_WBREAK_CR && right_prop == RE_WBREAK_LF)
-        return FALSE;
+        return false;
 
     /* Otherwise break before and after Newlines (including CR and LF) */
     /* WB3a */
     if (left_prop == RE_WBREAK_NEWLINE || left_prop == RE_WBREAK_CR ||
       left_prop == RE_WBREAK_LF)
-        return TRUE;
+        return true;
 
     /* WB3b */
     if (right_prop == RE_WBREAK_NEWLINE || right_prop == RE_WBREAK_CR ||
       right_prop == RE_WBREAK_LF)
-        return TRUE;
+        return true;
 
     /* Do not break within emoji zwj sequences. */
     /* WB3c */
     if (left_prop == RE_WBREAK_ZWJ && re_get_extended_pictographic(right_char)
       != 0)
-        return FALSE;
+        return false;
 
     /* Keep horizontal whitespace together. */
     /* WB3d */
     if (left_prop == RE_WBREAK_WSEGSPACE && right_prop == RE_WBREAK_WSEGSPACE)
-        return FALSE;
+        return false;
 
     /* Ignore Format and Extend characters, except after sot, CR, LF, and
      * Newline. This also has the effect of: Any x (Format || Extend || ZWJ)
      */
     /* WB4 */
-    if (right_prop == RE_WBREAK_EXTEND || right_prop == RE_WBREAK_FORMAT ||
-      right_prop == RE_WBREAK_ZWJ)
-        return FALSE;
+    if (IS_EXTEND_FORMAT_ZWJ(right_prop))
+        return false;
 
-    while (left_prop == RE_WBREAK_EXTEND || left_prop == RE_WBREAK_FORMAT ||
-      left_prop == RE_WBREAK_ZWJ) {
-        if (left_pos <= state->text_start)
-            return FALSE;
+    while (IS_EXTEND_FORMAT_ZWJ(left_prop)) {
         --left_pos;
-        left_char = char_at(state->text, left_pos);
-        left_prop = re_get_word_break(left_char);
+        left_prop = left_pos >= state->text_start ? re_get_word_break(char_at(state->text, left_pos)) : 0xFFFF;
     }
 
     /* Do not break between most letters. */
     /* WB5 */
     if (IS_AHLETTER(left_prop) && IS_AHLETTER(right_prop))
-        return FALSE;
+        return false;
+
+#if 0
+    /* Disregard rule WB5a. It's too specific, correct for some languages but
+     * not for some others.
+     *
+     * Also, it was broken, so fixing it might break existing code, but I've
+     * fixed it here just in case it's needed in the future.
+     */
 
     /* Break between apostrophe and vowels (French, Italian). */
     /* WB5a */
     if (is_unicode_apostrophe(left_char) && is_unicode_vowel(right_char))
-        return FALSE;
+        return true;
+#endif
 
     /* Do not break letters across certain punctuation. */
     /* WB6 */
-    if (right_pos + 1 < state->text_end) {
-        Py_UCS4 right_right_char;
-        RE_UINT32 right_right_prop;
+    if (IS_AHLETTER(left_prop) && (right_prop == RE_WBREAK_MIDLETTER || IS_MIDNUMLETQ(right_prop))) {
+        Py_ssize_t pos;
+        uint32_t prop;
 
-        right_right_char = char_at(state->text, right_pos + 1);
-        right_right_prop = re_get_word_break(right_right_char);
+        pos = right_pos;
 
-        if (IS_AHLETTER(left_prop) && (right_prop == RE_WBREAK_MIDLETTER ||
-          IS_MIDNUMLETQ(right_prop)) && IS_AHLETTER(right_right_prop))
-            return FALSE;
+        do {
+            ++pos;
+            prop = pos < state->text_end ? re_get_word_break(char_at(state->text, pos)) : 0xFFFF;
+        } while (IS_EXTEND_FORMAT_ZWJ(prop));
+
+        if (IS_AHLETTER(prop))
+            return false;
     }
 
     /* WB7 */
-    if (left_pos - 1 >= state->text_start) {
-        Py_UCS4 left_left_char;
-        RE_UINT32 left_left_prop;
+    if ((left_prop == RE_WBREAK_MIDLETTER || IS_MIDNUMLETQ(left_prop)) &&
+      IS_AHLETTER(right_prop)) {
+        Py_ssize_t pos;
+        uint32_t prop;
 
-        left_left_char = char_at(state->text, left_pos - 1);
-        left_left_prop = re_get_word_break(left_left_char);
+        pos = left_pos;
 
-        if (IS_AHLETTER(left_left_prop) && (left_prop == RE_WBREAK_MIDLETTER ||
-          IS_MIDNUMLETQ(left_prop)) && IS_AHLETTER(right_prop))
-            return FALSE;
+        do {
+            --pos;
+            prop = pos >= state->text_start ? re_get_word_break(char_at(state->text, pos)) : 0xFFFF;
+        } while (IS_EXTEND_FORMAT_ZWJ(prop));
+
+        if (IS_AHLETTER(prop))
+            return false;
     }
 
     /* WB7a */
-    if (left_prop == RE_WBREAK_HEBREWLETTER && right_prop ==
-      RE_WBREAK_SINGLEQUOTE)
-        return FALSE;
+    if (left_prop == RE_WBREAK_HEBREWLETTER && right_prop == RE_WBREAK_SINGLEQUOTE)
+        return false;
 
     /* WB7b */
-    if (right_pos + 1 < state->text_end) {
-        Py_UCS4 right_right_char;
-        RE_UINT32 right_right_prop;
+    if (left_prop == RE_WBREAK_HEBREWLETTER && right_prop == RE_WBREAK_DOUBLEQUOTE) {
+        Py_ssize_t pos;
+        uint32_t prop;
 
-        right_right_char = char_at(state->text, right_pos + 1);
-        right_right_prop = re_get_word_break(right_right_char);
+        pos = right_pos;
 
-        if (left_prop == RE_WBREAK_HEBREWLETTER && right_prop ==
-          RE_WBREAK_DOUBLEQUOTE && right_right_prop == RE_WBREAK_HEBREWLETTER)
-            return FALSE;
+        do {
+            ++pos;
+            prop = pos < state->text_end ? re_get_word_break(char_at(state->text, pos)) : 0xFFFF;
+        } while (IS_EXTEND_FORMAT_ZWJ(prop));
+
+        if (prop == RE_WBREAK_HEBREWLETTER)
+            return false;
     }
 
     /* WB7c */
-    if (left_pos - 1 >= state->text_start) {
-        Py_UCS4 left_left_char;
-        RE_UINT32 left_left_prop;
+    if (left_prop == RE_WBREAK_DOUBLEQUOTE && right_prop == RE_WBREAK_HEBREWLETTER) {
+        Py_ssize_t pos;
+        uint32_t prop;
 
-        left_left_char = char_at(state->text, left_pos - 1);
-        left_left_prop = re_get_word_break(left_left_char);
+        pos = left_pos;
 
-        if (left_left_prop == RE_WBREAK_HEBREWLETTER && left_prop ==
-          RE_WBREAK_DOUBLEQUOTE && right_prop == RE_WBREAK_HEBREWLETTER)
-            return FALSE;
+        do {
+            --pos;
+            prop = pos >= state->text_start ? re_get_word_break(char_at(state->text, pos)) : 0xFFFF;
+        } while (IS_EXTEND_FORMAT_ZWJ(prop));
+
+        if (prop == RE_WBREAK_HEBREWLETTER)
+            return false;
     }
 
     /* Do not break within sequences of digits, or digits adjacent to letters
      * ("3a", or "A3").
      */
     /* WB8 */
-    if (left_prop == RE_WBREAK_NUMERIC && right_prop == RE_WBREAK_NUMERIC)
-        return FALSE;
-
     /* WB9 */
-    if (IS_AHLETTER(left_prop) && right_prop == RE_WBREAK_NUMERIC)
-        return FALSE;
+    if ((left_prop == RE_WBREAK_NUMERIC || IS_AHLETTER(left_prop)) && right_prop == RE_WBREAK_NUMERIC)
+        return false;
 
     /* WB10 */
     if (left_prop == RE_WBREAK_NUMERIC && IS_AHLETTER(right_prop))
-        return FALSE;
+        return false;
 
     /* Do not break within sequences, such as "3.2" or "3,456.789". */
     /* WB11 */
-    if (left_pos - 1 >= state->text_start) {
-        Py_UCS4 left_left_char;
-        RE_UINT32 left_left_prop;
+    if ((left_prop == RE_WBREAK_MIDNUM || IS_MIDNUMLETQ(left_prop)) &&
+      right_prop == RE_WBREAK_NUMERIC) {
+        Py_ssize_t pos;
+        uint32_t prop;
 
-        left_left_char = char_at(state->text, left_pos - 1);
-        left_left_prop = re_get_word_break(left_left_char);
+        pos = left_pos;
 
-        if (left_left_prop == RE_WBREAK_NUMERIC && (left_prop ==
-          RE_WBREAK_MIDNUM || IS_MIDNUMLETQ(left_prop)) && right_prop ==
-          RE_WBREAK_NUMERIC)
-            return FALSE;
+        do {
+            --pos;
+            prop = pos >= state->text_start ? re_get_word_break(char_at(state->text, pos)) : 0xFFFF;
+        } while (IS_EXTEND_FORMAT_ZWJ(prop));
+
+        if (prop == RE_WBREAK_NUMERIC)
+            return false;
     }
 
     /* WB12 */
-    if (right_pos + 1 < state->text_end) {
-        Py_UCS4 right_right_char;
-        RE_UINT32 right_right_prop;
+    if (left_prop == RE_WBREAK_NUMERIC && (right_prop == RE_WBREAK_MIDNUM || IS_MIDNUMLETQ(right_prop))) {
+        Py_ssize_t pos;
+        uint32_t prop;
 
-        right_right_char = char_at(state->text, right_pos + 1);
-        right_right_prop = re_get_word_break(right_right_char);
+        pos = right_pos;
 
-        if (left_prop == RE_WBREAK_NUMERIC && (right_prop == RE_WBREAK_MIDNUM
-          || IS_MIDNUMLETQ(right_prop)) && right_right_prop ==
-          RE_WBREAK_NUMERIC)
-            return FALSE;
+        do {
+            ++pos;
+            prop = pos < state->text_end ? re_get_word_break(char_at(state->text, pos)) : 0xFFFF;
+        } while (IS_EXTEND_FORMAT_ZWJ(prop));
+
+        if (prop == RE_WBREAK_NUMERIC)
+            return false;
     }
 
     /* Do not break between Katakana. */
     /* WB13 */
     if (left_prop == RE_WBREAK_KATAKANA && right_prop == RE_WBREAK_KATAKANA)
-        return FALSE;
+        return false;
 
     /* Do not break from extenders. */
     /* WB13a */
     if ((IS_AHLETTER(left_prop) || left_prop == RE_WBREAK_NUMERIC || left_prop
       == RE_WBREAK_KATAKANA || left_prop == RE_WBREAK_EXTENDNUMLET) &&
       right_prop == RE_WBREAK_EXTENDNUMLET)
-        return FALSE;
+        return false;
 
     /* WB13b */
     if (left_prop == RE_WBREAK_EXTENDNUMLET && (IS_AHLETTER(right_prop) ||
       right_prop == RE_WBREAK_NUMERIC || right_prop == RE_WBREAK_KATAKANA))
-        return FALSE;
+        return false;
 
     /* Do not break within emoji flag sequences. That is, do not break between
      * regional indicator (RI) symbols if there is an odd number of RI
      * characters before the break point.
      */
     /* WB15 and WB16 */
-    pos = left_pos;
+    if (right_prop == RE_WBREAK_REGIONALINDICATOR) {
+        Py_ssize_t pos;
+        uint32_t prop;
+        bool pair;
 
-    while (pos >= state->text_start && re_get_word_break(char_at(state->text, pos)) ==
-      RE_WBREAK_REGIONALINDICATOR)
-        --pos;
+        pos = left_pos;
+        prop = left_prop;
+        pair = true;
 
-    if ((left_pos - pos) % 2 == 1)
-        return FALSE;
+        for (;;) {
+            if (prop == RE_WBREAK_REGIONALINDICATOR)
+                pair = !pair;
+            else if (!IS_EXTEND_FORMAT_ZWJ(prop))
+                break;
+
+            if (pos <= state->text_start)
+                break;
+
+            --pos;
+            prop = re_get_word_break(char_at(state->text, pos));
+        }
+
+        if (!pair)
+            return false;
+    }
 
     /* Otherwise, break everywhere (including around ideographs). */
     /* WB999 */
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a position is at the start/end of a word. */
-Py_LOCAL_INLINE(BOOL) unicode_at_default_word_start_or_end(RE_State* state,
-  Py_ssize_t text_pos, BOOL at_start) {
-    BOOL before;
-    BOOL after;
+Py_LOCAL_INLINE(bool) unicode_at_default_word_start_or_end(RE_State* state,
+  Py_ssize_t text_pos, bool at_start) {
+    bool before;
+    bool after;
 
     /* Is it at a boundary? */
     if (!unicode_at_default_boundary(state, text_pos))
-        return FALSE;
+        return false;
 
     /* Look at the 2 characters either side of the boundary. Are they part of a
      * word?
@@ -1771,14 +1814,14 @@ Py_LOCAL_INLINE(BOOL) unicode_at_default_word_start_or_end(RE_State* state,
 }
 
 /* Checks whether a position is at the start of a word. */
-static BOOL unicode_at_default_word_start(RE_State* state, Py_ssize_t text_pos)
+static bool unicode_at_default_word_start(RE_State* state, Py_ssize_t text_pos)
   {
-    return unicode_at_default_word_start_or_end(state, text_pos, TRUE);
+    return unicode_at_default_word_start_or_end(state, text_pos, true);
 }
 
 /* Checks whether a position is at the end of a word. */
-static BOOL unicode_at_default_word_end(RE_State* state, Py_ssize_t text_pos) {
-    return unicode_at_default_word_start_or_end(state, text_pos, FALSE);
+static bool unicode_at_default_word_end(RE_State* state, Py_ssize_t text_pos) {
+    return unicode_at_default_word_start_or_end(state, text_pos, false);
 }
 
 /* Checks whether a position is on a grapheme boundary.
@@ -1786,16 +1829,15 @@ static BOOL unicode_at_default_word_end(RE_State* state, Py_ssize_t text_pos) {
  * The rules are defined here:
  * https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundaries
  */
-static BOOL unicode_at_grapheme_boundary(RE_State* state, Py_ssize_t text_pos)
+static bool unicode_at_grapheme_boundary(RE_State* state, Py_ssize_t text_pos)
   {
     Py_UCS4 (*char_at)(void* text, Py_ssize_t pos);
     Py_ssize_t left_pos;
     Py_ssize_t right_pos;
     Py_UCS4 left_char;
     Py_UCS4 right_char;
-    RE_UINT32 left_prop;
-    RE_UINT32 right_prop;
-    RE_UINT32 prop;
+    uint32_t left_prop;
+    uint32_t right_prop;
     Py_ssize_t pos;
 
     /* Break at the start and end of text, unless the text is empty. */
@@ -1821,83 +1863,66 @@ static BOOL unicode_at_grapheme_boundary(RE_State* state, Py_ssize_t text_pos)
     right_prop = re_get_grapheme_cluster_break(right_char);
 
     if (left_prop == RE_GBREAK_CR && right_prop == RE_GBREAK_LF)
-        return FALSE;
+        return false;
 
     /* GB4 */
     if (left_prop == RE_GBREAK_CONTROL || left_prop == RE_GBREAK_CR ||
       left_prop == RE_GBREAK_LF)
-        return TRUE;
+        return true;
 
     /* GB5 */
     if (right_prop == RE_GBREAK_CONTROL || right_prop == RE_GBREAK_CR ||
       right_prop == RE_GBREAK_LF)
-        return TRUE;
+        return true;
 
     /* Do not break Hangul syllable sequences. */
     /* GB6 */
     if (left_prop == RE_GBREAK_L && (right_prop == RE_GBREAK_L || right_prop ==
       RE_GBREAK_V || right_prop == RE_GBREAK_LV || right_prop ==
       RE_GBREAK_LVT))
-        return FALSE;
+        return false;
 
     /* GB7 */
     if ((left_prop == RE_GBREAK_LV || left_prop == RE_GBREAK_V) && (right_prop
       == RE_GBREAK_V || right_prop == RE_GBREAK_T))
-        return FALSE;
+        return false;
 
     /* GB8 */
     if ((left_prop == RE_GBREAK_LVT || left_prop == RE_GBREAK_T) && right_prop
       == RE_GBREAK_T)
-        return FALSE;
+        return false;
 
     /* Do not break before extending characters or ZWJ. */
     /* GB9 */
     if (right_prop == RE_GBREAK_EXTEND || right_prop == RE_GBREAK_ZWJ)
-       return FALSE;
+       return false;
 
     /* The GB9a and GB9b rules only apply to extended grapheme clusters: Do not
      * break before SpacingMarks, or after Prepend characters.
      */
     /* GB9a */
     if (right_prop == RE_GBREAK_SPACINGMARK)
-        return FALSE;
+        return false;
 
     /* GB9b */
     if (left_prop == RE_GBREAK_PREPEND)
-        return FALSE;
+        return false;
 
     /* The GB9c rule only applies to extended grapheme clusters: Do not break
      * within certain combinations with Indic_Conjunct_Break (InCB)=Linker.
      */
     /* GB9c	*/
     if (re_get_indic_conjunct_break(right_char) == RE_INCB_CONSONANT) {
-        BOOL has_linker;
-
-        has_linker = FALSE;
         pos = left_pos;
 
-        do {
-            prop = re_get_indic_conjunct_break(char_at(state->text, pos));
-
-            switch (prop) {
-            case RE_INCB_LINKER:
-                has_linker = TRUE;
-                break;
-            case RE_INCB_EXTEND:
-                break;
-            case RE_INCB_CONSONANT:
-                if (has_linker)
-                    return FALSE;
-                goto end_GB9c;
-            default:
-                goto end_GB9c;
-            }
-
+        while (pos >= state->text_start && re_get_indic_conjunct_break(char_at(state->text, pos)) == RE_INCB_EXTEND) {
             --pos;
-        } while (pos >= state->text_start);
+        }
+
+        if (pos >= state->text_start && re_get_indic_conjunct_break(char_at(state->text, pos)) == RE_INCB_LINKER)
+            return false;
     }
 
-end_GB9c:
     /* Do not break within emoji modifier sequences or emoji zwj sequences. */
     /* GB11 */
     if (left_prop == RE_GBREAK_ZWJ && re_get_extended_pictographic(right_char))
@@ -1910,7 +1935,7 @@ end_GB9c:
 
         if (pos >= state->text_start && re_get_extended_pictographic(char_at(state->text,
           pos)))
-            return FALSE;
+            return false;
     }
 
     /* The \p{Extended_Pictographic} values are provided as a part of the Emoji
@@ -1927,32 +1952,32 @@ end_GB9c:
             --pos;
 
         if ((left_pos - pos) % 2 == 1)
-            return FALSE;
+            return false;
     }
 
     /* Otherwise, break everywhere. */
     /* GB999 */
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a character is a line separator. */
-static BOOL unicode_is_line_sep(Py_UCS4 ch) {
+static bool unicode_is_line_sep(Py_UCS4 ch) {
     return (0x0A <= ch && ch <= 0x0D) || ch == 0x85 || ch == 0x2028 || ch ==
       0x2029;
 }
 
 /* Checks whether a position is at the start of a line. */
-static BOOL unicode_at_line_start(RE_State* state, Py_ssize_t text_pos) {
+static bool unicode_at_line_start(RE_State* state, Py_ssize_t text_pos) {
     Py_UCS4 ch;
 
     if (text_pos <= state->text_start)
-        return TRUE;
+        return true;
 
     ch = state->char_at(state->text, text_pos - 1);
 
     if (ch == 0x0D) {
         if (text_pos >= state->text_end)
-            return TRUE;
+            return true;
 
         /* No line break inside CRLF. */
         return state->char_at(state->text, text_pos) != 0x0A;
@@ -1963,17 +1988,17 @@ static BOOL unicode_at_line_start(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a position is at the end of a line. */
-static BOOL unicode_at_line_end(RE_State* state, Py_ssize_t text_pos) {
+static bool unicode_at_line_end(RE_State* state, Py_ssize_t text_pos) {
     Py_UCS4 ch;
 
     if (text_pos >= state->text_end)
-        return TRUE;
+        return true;
 
     ch = state->char_at(state->text, text_pos);
 
     if (ch == 0x0A) {
         if (text_pos <= state->text_start)
-            return TRUE;
+            return true;
 
         /* No line break inside CRLF. */
         return state->char_at(state->text, text_pos - 1) != 0x0D;
@@ -1984,7 +2009,7 @@ static BOOL unicode_at_line_end(RE_State* state, Py_ssize_t text_pos) {
 }
 
 /* Checks whether a character could be Turkic (variants of I/i). */
-static BOOL unicode_possible_turkic(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
+static bool unicode_possible_turkic(RE_LocaleInfo* locale_info, Py_UCS4 ch) {
     return ch == 'I' || ch == 'i' || ch == 0x0130 || ch == 0x0131;
 }
 
@@ -2067,6 +2092,31 @@ static RE_EncodingTable unicode_encoding = {
 
 Py_LOCAL_INLINE(PyObject*) get_object(char* module_name, char* object_name);
 
+/* Ensures that the error_exception object is initialised.
+ *
+ * Unfortunately, because it's imported from the Python code, it can't be
+ * imported when the extension starts.
+ */
+Py_LOCAL_INLINE(bool) ensure_error_exception(void) {
+    if (error_exception)
+        return true;
+
+    #if defined(Py_GIL_DISABLED)
+    static PyMutex init_mutex = {0};
+    PyMutex_Lock(&init_mutex);
+    #endif
+
+    if (!error_exception) {
+        error_exception = get_object("regex._regex_core", "error");
+    }
+
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&init_mutex);
+    #endif
+
+    return error_exception != NULL;
+}
+
 /* Sets the error message. */
 Py_LOCAL_INLINE(void) set_error(int status, PyObject* object) {
     TRACE(("<<set_error>>\n"))
@@ -2078,7 +2128,7 @@ Py_LOCAL_INLINE(void) set_error(int status, PyObject* object) {
         PyErr_SetString(PyExc_ValueError, "timeout not float or None");
         break;
     case RE_ERROR_CANCELLED:
-        /* An exception has already been raised, so let it fly. */
+        PyErr_SetString(PyExc_KeyboardInterrupt, "operation cancelled");
         break;
     case RE_ERROR_CONCURRENT:
         PyErr_SetString(PyExc_ValueError, "concurrent not int or None");
@@ -2099,9 +2149,7 @@ Py_LOCAL_INLINE(void) set_error(int status, PyObject* object) {
         PyErr_SetString(PyExc_TypeError, "string indices must be integers");
         break;
     case RE_ERROR_INVALID_GROUP_REF:
-        if (!error_exception)
-            error_exception = get_object("regex._regex_core", "error");
-
+        ensure_error_exception();
         PyErr_SetString(error_exception, "invalid group reference");
         break;
     case RE_ERROR_MEMORY:
@@ -2124,13 +2172,14 @@ Py_LOCAL_INLINE(void) set_error(int status, PyObject* object) {
         PyErr_SetString(PyExc_IndexError, "no such group");
         break;
     case RE_ERROR_REPLACEMENT:
-        if (!error_exception)
-            error_exception = get_object("regex._regex_core", "error");
-
+        ensure_error_exception();
         PyErr_SetString(error_exception, "invalid replacement");
         break;
     case RE_ERROR_TIMED_OUT:
         PyErr_SetString(PyExc_TimeoutError, "regex timed out");
+        break;
+    case RE_ERROR_INVALID_BYTESTRING:
+        PyErr_SetString(PyExc_ValueError, "invalid bytestring");
         break;
     default:
         /* Other error codes indicate compiler/engine bugs. */
@@ -2229,27 +2278,27 @@ Py_LOCAL_INLINE(void) safe_dealloc(RE_State* state, void* ptr) {
 }
 
 /* Checks whether matching has timed out. */
-Py_LOCAL_INLINE(BOOL) check_timed_out(RE_State* state) {
+Py_LOCAL_INLINE(bool) check_timed_out(RE_State* state) {
     if (state->timeout == RE_NO_TIMEOUT)
         /* No timeout. */
-        return FALSE;
+        return false;
 
     if ((Py_ssize_t)(clock() - state->start_time) < state->timeout)
         /* Hasn't timed out yet. */
-        return FALSE;
+        return false;
 
     set_error(RE_ERROR_TIMED_OUT, NULL);
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether to cancel due to a KeyboardInterrupt or a timeout. */
-Py_LOCAL_INLINE(BOOL) safe_check_cancel(RE_State* state) {
-    BOOL result;
+Py_LOCAL_INLINE(bool) safe_check_cancel(RE_State* state) {
+    bool result;
 
     acquire_GIL(state);
 
-    result = (BOOL)PyErr_CheckSignals();
+    result = (bool)PyErr_CheckSignals();
 
     if (!result)
         /* Has it timed out? */
@@ -2261,12 +2310,12 @@ Py_LOCAL_INLINE(BOOL) safe_check_cancel(RE_State* state) {
 }
 
 /* Initialises a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) ByteStack_init(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) ByteStack_init(RE_State* state, ByteStack* stack) {
     stack->capacity = 0;
     stack->count = 0;
     stack->storage = NULL;
 
-    return TRUE;
+    return true;
 }
 
 /* Finalises a stack of bytes. */
@@ -2283,7 +2332,7 @@ Py_LOCAL_INLINE(void) ByteStack_reset(RE_State* state, ByteStack* stack) {
 }
 
 /* Pushes a byte onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) ByteStack_push(RE_State* state, ByteStack* stack, BYTE
+Py_LOCAL_INLINE(bool) ByteStack_push(RE_State* state, ByteStack* stack, BYTE
   item) {
     if (stack->count >= stack->capacity) {
         size_t new_capacity;
@@ -2298,12 +2347,12 @@ Py_LOCAL_INLINE(BOOL) ByteStack_push(RE_State* state, ByteStack* stack, BYTE
             acquire_GIL(state);
             set_error(RE_ERROR_MEMORY, NULL);
             release_GIL(state);
-            return FALSE;
+            return false;
         }
 
         new_storage = safe_realloc(state, stack->storage, new_capacity);
         if (!new_storage)
-            return FALSE;
+            return false;
 
         stack->capacity = new_capacity;
         stack->storage = new_storage;
@@ -2311,11 +2360,11 @@ Py_LOCAL_INLINE(BOOL) ByteStack_push(RE_State* state, ByteStack* stack, BYTE
 
     stack->storage[stack->count++] = item;
 
-    return TRUE;
+    return true;
 }
 
 /* Pushes a block onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) ByteStack_push_block(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) ByteStack_push_block(RE_State* state, ByteStack* stack,
   void* block, size_t count) {
     size_t new_count;
 
@@ -2337,12 +2386,12 @@ Py_LOCAL_INLINE(BOOL) ByteStack_push_block(RE_State* state, ByteStack* stack,
             acquire_GIL(state);
             set_error(RE_ERROR_MEMORY, NULL);
             release_GIL(state);
-            return FALSE;
+            return false;
         }
 
         new_storage = safe_realloc(state, stack->storage, new_capacity);
         if (!new_storage)
-            return FALSE;
+            return false;
 
         stack->capacity = new_capacity;
         stack->storage = new_storage;
@@ -2351,128 +2400,128 @@ Py_LOCAL_INLINE(BOOL) ByteStack_push_block(RE_State* state, ByteStack* stack,
     Py_MEMCPY(stack->storage + stack->count, block, count);
     stack->count = new_count;
 
-    return TRUE;
+    return true;
 }
 
 /* Pops a byte off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) ByteStack_pop(RE_State* state, ByteStack* stack, BYTE*
+Py_LOCAL_INLINE(bool) ByteStack_pop(RE_State* state, ByteStack* stack, BYTE*
   item) {
     if (stack->count < 1)
-        return FALSE;
+        return false;
 
     *item = stack->storage[--stack->count];
 
-    return TRUE;
+    return true;
 }
 
 /* Pops a block off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) ByteStack_pop_block(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) ByteStack_pop_block(RE_State* state, ByteStack* stack,
   void* block, size_t count) {
     if (count > stack->count)
-        return FALSE;
+        return false;
 
     stack->count -= count;
     Py_MEMCPY(block, stack->storage + stack->count, count);
 
-    return TRUE;
+    return true;
 }
 
 /* Drops a byte off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) ByteStack_drop(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) ByteStack_drop(RE_State* state, ByteStack* stack) {
     if (stack->count < 1)
-        return FALSE;
+        return false;
 
     --stack->count;
 
-    return TRUE;
+    return true;
 }
 
 /* Drops a block off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) ByteStack_drop_block(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) ByteStack_drop_block(RE_State* state, ByteStack* stack,
   size_t count) {
     if (count > stack->count)
-        return FALSE;
+        return false;
 
     stack->count -= count;
 
-    return TRUE;
+    return true;
 }
 
 /* Gets the top block off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) ByteStack_top_block(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) ByteStack_top_block(RE_State* state, ByteStack* stack,
   void* block, size_t count) {
     if (count > stack->count)
-        return FALSE;
+        return false;
 
     Py_MEMCPY(block, stack->storage + stack->count - count, count);
 
-    return TRUE;
+    return true;
 }
 
 /* Pushes a int8 onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_int8(RE_State* state, ByteStack* stack, RE_INT8
+Py_LOCAL_INLINE(bool) push_int8(RE_State* state, ByteStack* stack, int8_t
   item) {
     return ByteStack_push(state, stack, (BYTE)item);
 }
 
 /* Pushes a uint8 onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_uint8(RE_State* state, ByteStack* stack, RE_UINT8
+Py_LOCAL_INLINE(bool) push_uint8(RE_State* state, ByteStack* stack, uint8_t
   item) {
     return ByteStack_push(state, stack, (BYTE)item);
 }
 
 /* Pushes a bool onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_bool(RE_State* state, ByteStack* stack, BOOL item) {
+Py_LOCAL_INLINE(bool) push_bool(RE_State* state, ByteStack* stack, bool item) {
     return ByteStack_push(state, stack, (BYTE)item);
 }
 
 /* Pushes a Py_ssize_t onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_ssize(RE_State* state, ByteStack* stack, Py_ssize_t
+Py_LOCAL_INLINE(bool) push_ssize(RE_State* state, ByteStack* stack, Py_ssize_t
   item) {
     return ByteStack_push_block(state, stack, (void*)&item, sizeof(item));
 }
 
 /* Pushes a size_t onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_size(RE_State* state, ByteStack* stack, size_t item)
+Py_LOCAL_INLINE(bool) push_size(RE_State* state, ByteStack* stack, size_t item)
   {
     return ByteStack_push_block(state, stack, (void*)&item, sizeof(item));
 }
 
 /* Pushes a code onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_code(RE_State* state, ByteStack* stack, RE_CODE
+Py_LOCAL_INLINE(bool) push_code(RE_State* state, ByteStack* stack, RE_CODE
   item) {
     return ByteStack_push_block(state, stack, (void*)&item, sizeof(item));
 }
 
 /* Pushes an int onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_int(RE_State* state, ByteStack* stack, int item) {
+Py_LOCAL_INLINE(bool) push_int(RE_State* state, ByteStack* stack, int item) {
     return ByteStack_push_block(state, stack, (void*)&item, sizeof(item));
 }
 
 /* Pushes a pointer onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_pointer(RE_State* state, ByteStack* stack, void*
+Py_LOCAL_INLINE(bool) push_pointer(RE_State* state, ByteStack* stack, void*
   item) {
     return ByteStack_push_block(state, stack, (void*)&item, sizeof(item));
 }
 
 /* Pushes fuzzy counts onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_fuzzy_counts(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) push_fuzzy_counts(RE_State* state, ByteStack* stack,
   size_t* fuzzy_counts) {
     if (!state->is_fuzzy)
-        return TRUE;
+        return true;
 
     return ByteStack_push_block(state, stack, (void*)fuzzy_counts,
       RE_FUZZY_COUNT * sizeof(size_t));
 }
 
 /* Pushes group spans onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_groups(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) push_groups(RE_State* state, ByteStack* stack) {
     Py_ssize_t group_count;
     Py_ssize_t g;
 
     group_count = (Py_ssize_t)state->pattern->true_group_count;
     if (group_count == 0)
-        return TRUE;
+        return true;
 
     for (g = 0; g < group_count; g++) {
         RE_GroupData* group;
@@ -2480,22 +2529,22 @@ Py_LOCAL_INLINE(BOOL) push_groups(RE_State* state, ByteStack* stack) {
         group = &state->groups[g];
 
         if (!push_ssize(state, stack, group->current))
-            return FALSE;
+            return false;
     }
 
     /* stack: current#0 current#1 ... */
 
-    return TRUE;
+    return true;
 }
 
 /* Pushes group captures and spans onto a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) push_captures(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) push_captures(RE_State* state, ByteStack* stack) {
     Py_ssize_t group_count;
     Py_ssize_t g;
 
     group_count = (Py_ssize_t)state->pattern->true_group_count;
     if (group_count == 0)
-        return TRUE;
+        return true;
 
     for (g = 0; g < group_count; g++) {
         RE_GroupData* group;
@@ -2503,9 +2552,9 @@ Py_LOCAL_INLINE(BOOL) push_captures(RE_State* state, ByteStack* stack) {
         group = &state->groups[g];
 
         if (!push_size(state, stack, group->count))
-            return FALSE;
+            return false;
         if (!push_ssize(state, stack, group->current))
-            return FALSE;
+            return false;
     }
 
     /* stack: group[0] group[1] ...
@@ -2513,132 +2562,160 @@ Py_LOCAL_INLINE(BOOL) push_captures(RE_State* state, ByteStack* stack) {
      * group: capture[0] capture[1] ... count current
      */
 
-    return TRUE;
+    return true;
 }
 
 /* Pushes the repeat guard data onto the stack. */
-Py_LOCAL_INLINE(BOOL) push_guard_data(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) push_guard_data(RE_State* state, ByteStack* stack,
   RE_GuardList* guard_list) {
     if (!ByteStack_push_block(state, stack, (void*)guard_list->spans,
       guard_list->count * sizeof(RE_GuardSpan)))
-        return FALSE;
+        return false;
     if (!push_size(state, stack, guard_list->count))
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Pushes the repeat data onto the stack. */
-Py_LOCAL_INLINE(BOOL) push_repeat_data(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) push_repeat_data(RE_State* state, ByteStack* stack,
   RE_RepeatData* repeat_data) {
     if (!push_guard_data(state, stack, &repeat_data->body_guard_list))
-        return FALSE;
+        return false;
     if (!push_guard_data(state, stack, &repeat_data->tail_guard_list))
-        return FALSE;
+        return false;
     if (!push_size(state, stack, repeat_data->count))
-        return FALSE;
+        return false;
     if (!push_ssize(state, stack, repeat_data->start))
-        return FALSE;
+        return false;
     if (!push_size(state, stack, repeat_data->capture_change))
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
-/* Pushes the repeats onto the stack. */
-Py_LOCAL_INLINE(BOOL) push_repeats(RE_State* state, ByteStack* stack) {
-    PatternObject* pattern;
-    Py_ssize_t repeat_count;
-    Py_ssize_t r;
+/* Records every accessed repeat, including reads that can update guard caches.
+ * The inventory is monotonic for the lifetime of the matching state. A repeat
+ * outside it has the implicit default state and cannot have changed guards.
+ */
+Py_LOCAL_INLINE(RE_RepeatData*) get_repeat_data(RE_State* state, size_t index) {
+    RE_RepeatData* repeat;
 
-    pattern = state->pattern;
+    repeat = &state->repeats[index];
+    if (!repeat->active) {
+        repeat->active = true;
+        state->active_repeat_indexes[state->active_repeat_count++] = index;
+    }
+    return repeat;
+}
 
-    repeat_count = (Py_ssize_t)pattern->repeat_count;
-    if (repeat_count == 0)
-        return TRUE;
+Py_LOCAL_INLINE(bool) repeat_is_default(RE_RepeatData* repeat) {
+    return repeat->count == 0 && repeat->start == 0 &&
+      repeat->capture_change == 0 && repeat->body_guard_list.count == 0 &&
+      repeat->tail_guard_list.count == 0;
+}
 
-    for (r = 0; r < repeat_count; r++) {
-        if (!push_repeat_data(state, stack, &state->repeats[r]))
-            return FALSE;
+/* Pushes non-default repeat states over an implicit all-default base. */
+Py_LOCAL_INLINE(bool) push_repeats(RE_State* state, ByteStack* stack) {
+    size_t count;
+    size_t r;
+
+    if (state->pattern->repeat_count == 0)
+        return true;
+
+    count = 0;
+    for (r = 0; r < state->active_repeat_count; r++) {
+        size_t index;
+        RE_RepeatData* repeat;
+
+        index = state->active_repeat_indexes[r];
+        repeat = &state->repeats[index];
+        if (repeat_is_default(repeat))
+            continue;
+        if (!push_repeat_data(state, stack, repeat))
+            return false;
+        if (!push_size(state, stack, index))
+            return false;
+        ++count;
     }
 
-    return TRUE;
+    return push_size(state, stack, count);
 }
 
 /* Pushes the bstack count onto the pstack. */
-Py_LOCAL_INLINE(BOOL) push_bstack(RE_State* state) {
+Py_LOCAL_INLINE(bool) push_bstack(RE_State* state) {
     if (!push_size(state, &state->pstack, state->bstack.count))
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Pushes the sstack count onto the bstack. */
-Py_LOCAL_INLINE(BOOL) push_sstack(RE_State* state) {
+Py_LOCAL_INLINE(bool) push_sstack(RE_State* state) {
     if (!push_size(state, &state->bstack, state->sstack.count))
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Pops a int8 off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_int8(RE_State* state, ByteStack* stack, RE_INT8*
+Py_LOCAL_INLINE(bool) pop_int8(RE_State* state, ByteStack* stack, int8_t*
   item) {
     return ByteStack_pop(state, stack, (BYTE*)item);
 }
 
 /* Pops a uint8 off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_uint8(RE_State* state, ByteStack* stack, RE_UINT8*
+Py_LOCAL_INLINE(bool) pop_uint8(RE_State* state, ByteStack* stack, uint8_t*
   item) {
     return ByteStack_pop(state, stack, (BYTE*)item);
 }
 
 /* Pops a bool off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_bool(RE_State* state, ByteStack* stack, BOOL* item) {
+Py_LOCAL_INLINE(bool) pop_bool(RE_State* state, ByteStack* stack, bool* item) {
     return ByteStack_pop(state, stack, (BYTE*)item);
 }
 
 /* Pops a Py_ssize_t off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_ssize(RE_State* state, ByteStack* stack, Py_ssize_t*
+Py_LOCAL_INLINE(bool) pop_ssize(RE_State* state, ByteStack* stack, Py_ssize_t*
   item) {
     return ByteStack_pop_block(state, stack, (void*)item, sizeof(*item));
 }
 
 /* Pops a size_t off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_size(RE_State* state, ByteStack* stack, size_t* item)
+Py_LOCAL_INLINE(bool) pop_size(RE_State* state, ByteStack* stack, size_t* item)
   {
     return ByteStack_pop_block(state, stack, (void*)item, sizeof(*item));
 }
 
 /* Pops a RE_CODE off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_code(RE_State* state, ByteStack* stack, RE_CODE*
+Py_LOCAL_INLINE(bool) pop_code(RE_State* state, ByteStack* stack, RE_CODE*
   item) {
     return ByteStack_pop_block(state, stack, (void*)item, sizeof(*item));
 }
 
 /* Pops an int off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_int(RE_State* state, ByteStack* stack, int* item) {
+Py_LOCAL_INLINE(bool) pop_int(RE_State* state, ByteStack* stack, int* item) {
     return ByteStack_pop_block(state, stack, (void*)item, sizeof(*item));
 }
 
 /* Pops a pointer off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_pointer(RE_State* state, ByteStack* stack, void**
+Py_LOCAL_INLINE(bool) pop_pointer(RE_State* state, ByteStack* stack, void**
   item) {
     return ByteStack_pop_block(state, stack, (void*)item, sizeof(*item));
 }
 
 /* Pops fuzzy counts off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_fuzzy_counts(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) pop_fuzzy_counts(RE_State* state, ByteStack* stack,
   size_t* fuzzy_counts) {
     if (!state->is_fuzzy)
-        return TRUE;
+        return true;
 
     return ByteStack_pop_block(state, stack, (void*)fuzzy_counts,
       RE_FUZZY_COUNT * sizeof(size_t));
 }
 
 /* Pushes group spans off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_groups(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) pop_groups(RE_State* state, ByteStack* stack) {
     Py_ssize_t group_count;
     Py_ssize_t g;
 
@@ -2646,7 +2723,7 @@ Py_LOCAL_INLINE(BOOL) pop_groups(RE_State* state, ByteStack* stack) {
 
     group_count = (Py_ssize_t)state->pattern->true_group_count;
     if (group_count == 0)
-        return TRUE;
+        return true;
 
     for (g = group_count - 1; g >= 0; g--) {
         RE_GroupData* group;
@@ -2654,14 +2731,14 @@ Py_LOCAL_INLINE(BOOL) pop_groups(RE_State* state, ByteStack* stack) {
         group = &state->groups[g];
 
         if (!pop_ssize(state, stack, &group->current))
-            return FALSE;
+            return false;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Pops group captures and spans off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) pop_captures(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) pop_captures(RE_State* state, ByteStack* stack) {
     Py_ssize_t group_count;
     Py_ssize_t g;
 
@@ -2672,7 +2749,7 @@ Py_LOCAL_INLINE(BOOL) pop_captures(RE_State* state, ByteStack* stack) {
 
     group_count = (Py_ssize_t)state->pattern->true_group_count;
     if (group_count == 0)
-        return TRUE;
+        return true;
 
     for (g = group_count - 1; g >= 0; g--) {
         RE_GroupData* group;
@@ -2680,124 +2757,143 @@ Py_LOCAL_INLINE(BOOL) pop_captures(RE_State* state, ByteStack* stack) {
         group = &state->groups[g];
 
         if (!pop_ssize(state, stack, &group->current))
-            return FALSE;
+            return false;
         if (!pop_size(state, stack, &group->count))
-            return FALSE;
+            return false;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Pops the repeat guard data off the stack. */
-Py_LOCAL_INLINE(BOOL) pop_guard_data(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) pop_guard_data(RE_State* state, ByteStack* stack,
   RE_GuardList* guard_list) {
     if (!pop_size(state, stack, &guard_list->count))
-        return FALSE;
+        return false;
     if (!ByteStack_pop_block(state, stack, (void*)guard_list->spans,
       guard_list->count * sizeof(RE_GuardSpan)))
-        return FALSE;
+        return false;
 
     guard_list->last_text_pos = -1;
 
-    return TRUE;
+    return true;
 }
 
 /* Pops the repeat data off the stack. */
-Py_LOCAL_INLINE(BOOL) pop_repeat_data(RE_State* state, ByteStack* stack,
+Py_LOCAL_INLINE(bool) pop_repeat_data(RE_State* state, ByteStack* stack,
   RE_RepeatData* repeat_data) {
     if (!pop_size(state, stack, &repeat_data->capture_change))
-        return FALSE;
+        return false;
     if (!pop_ssize(state, stack, &repeat_data->start))
-        return FALSE;
+        return false;
     if (!pop_size(state, stack, &repeat_data->count))
-        return FALSE;
+        return false;
     if (!pop_guard_data(state, stack, &repeat_data->tail_guard_list))
-        return FALSE;
+        return false;
     if (!pop_guard_data(state, stack, &repeat_data->body_guard_list))
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Pops the repeats off the stack. */
-Py_LOCAL_INLINE(BOOL) pop_repeats(RE_State* state, ByteStack* stack) {
-    PatternObject* pattern;
-    Py_ssize_t repeat_count;
-    Py_ssize_t r;
+Py_LOCAL_INLINE(bool) pop_repeats(RE_State* state, ByteStack* stack) {
+    size_t count;
+    size_t r;
 
-    pattern = state->pattern;
+    if (state->pattern->repeat_count == 0)
+        return true;
 
-    repeat_count = (Py_ssize_t)pattern->repeat_count;
-    if (repeat_count == 0)
-        return TRUE;
+    if (!pop_size(state, stack, &count))
+        return false;
 
-    for (r = repeat_count - 1; r >= 0; r--) {
-        if (!pop_repeat_data(state, stack, &state->repeats[r]))
-            return FALSE;
+    /* Changes after this checkpoint may have activated more slots. Reset all
+     * of them before restoring the checkpoint's non-default overrides.
+     */
+    for (r = 0; r < state->active_repeat_count; r++) {
+        RE_RepeatData* repeat;
+
+        repeat = &state->repeats[state->active_repeat_indexes[r]];
+        repeat->count = 0;
+        repeat->start = 0;
+        repeat->capture_change = 0;
+        repeat->body_guard_list.count = 0;
+        repeat->body_guard_list.last_text_pos = -1;
+        repeat->tail_guard_list.count = 0;
+        repeat->tail_guard_list.last_text_pos = -1;
     }
 
-    return TRUE;
+    for (r = 0; r < count; r++) {
+        size_t index;
+
+        if (!pop_size(state, stack, &index))
+            return false;
+        if (!pop_repeat_data(state, stack, get_repeat_data(state, index)))
+            return false;
+    }
+
+    return true;
 }
 
 /* Pops the bstack count off the pstack. */
-Py_LOCAL_INLINE(BOOL) pop_bstack(RE_State* state) {
+Py_LOCAL_INLINE(bool) pop_bstack(RE_State* state) {
     if (!pop_size(state, &state->pstack, &state->bstack.count))
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Pops the sstack count off the bstack. */
-Py_LOCAL_INLINE(BOOL) pop_sstack(RE_State* state) {
+Py_LOCAL_INLINE(bool) pop_sstack(RE_State* state) {
     if (!pop_size(state, &state->bstack, &state->sstack.count))
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Drops a uint8 off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) drop_uint8(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) drop_uint8(RE_State* state, ByteStack* stack) {
     return ByteStack_drop(state, stack);
 }
 
 /* Drops a Py_ssize_t off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) drop_ssize(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) drop_ssize(RE_State* state, ByteStack* stack) {
     return ByteStack_drop_block(state, stack, sizeof(Py_ssize_t));
 }
 
 /* Drops a size_t off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) drop_size(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) drop_size(RE_State* state, ByteStack* stack) {
     return ByteStack_drop_block(state, stack, sizeof(size_t));
 }
 
 /* Drops a pointer off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) drop_pointer(RE_State* state, ByteStack* stack) {
+Py_LOCAL_INLINE(bool) drop_pointer(RE_State* state, ByteStack* stack) {
     return ByteStack_drop_block(state, stack, sizeof(void*));
 }
 
 /* Drops the bstack count off the pstack. */
-Py_LOCAL_INLINE(BOOL) drop_bstack(RE_State* state) {
+Py_LOCAL_INLINE(bool) drop_bstack(RE_State* state) {
     return drop_size(state, &state->pstack);
 }
 
 /* Gets the top size_t off a stack of bytes. */
-Py_LOCAL_INLINE(BOOL) top_size(RE_State* state, ByteStack* stack, size_t* item)
+Py_LOCAL_INLINE(bool) top_size(RE_State* state, ByteStack* stack, size_t* item)
   {
     return ByteStack_top_block(state, stack, (void*)item, sizeof(*item));
 }
 
 /* Returns the top bstack count off the pstack. */
-Py_LOCAL_INLINE(BOOL) top_bstack(RE_State* state) {
+Py_LOCAL_INLINE(bool) top_bstack(RE_State* state) {
     return top_size(state, &state->pstack, &state->bstack.count);
 }
 
 /* Checks whether a character is in a range. */
-Py_LOCAL_INLINE(BOOL) in_range(Py_UCS4 lower, Py_UCS4 upper, Py_UCS4 ch) {
+Py_LOCAL_INLINE(bool) in_range(Py_UCS4 lower, Py_UCS4 upper, Py_UCS4 ch) {
     return lower <= ch && ch <= upper;
 }
 
 /* Checks whether a character is in a range, ignoring case. */
-Py_LOCAL_INLINE(BOOL) in_range_ign(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) in_range_ign(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, Py_UCS4 lower, Py_UCS4 upper, Py_UCS4 ch) {
     int count;
     Py_UCS4 cases[RE_MAX_CASES];
@@ -2807,112 +2903,128 @@ Py_LOCAL_INLINE(BOOL) in_range_ign(RE_EncodingTable* encoding, RE_LocaleInfo*
 
     for (i = 0; i < count; i++) {
         if (in_range(lower, upper, cases[i]))
-            return TRUE;
+            return true;
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Checks whether 2 characters are the same. */
-Py_LOCAL_INLINE(BOOL) same_char(Py_UCS4 ch1, Py_UCS4 ch2) {
+Py_LOCAL_INLINE(bool) same_char(Py_UCS4 ch1, Py_UCS4 ch2) {
     return ch1 == ch2;
 }
 
 /* Wrapper for calling 'same_char' via a pointer. */
-static BOOL same_char_wrapper(RE_EncodingTable* encoding, RE_LocaleInfo*
+static bool same_char_wrapper(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, Py_UCS4 ch1, Py_UCS4 ch2) {
     return same_char(ch1, ch2);
 }
 
 /* Checks whether 2 characters are the same, ignoring case. */
-Py_LOCAL_INLINE(BOOL) same_char_ign(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) same_char_ign(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, Py_UCS4 ch1, Py_UCS4 ch2) {
     int count;
     Py_UCS4 cases[RE_MAX_CASES];
     int i;
 
     if (ch1 == ch2)
-        return TRUE;
+        return true;
 
     count = encoding->all_cases(locale_info, ch1, cases);
 
     for (i = 1; i < count; i++) {
         if (cases[i] == ch2)
-            return TRUE;
+            return true;
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Checks whether 2 characters are the same, ignoring case. The first character
  * is already case-folded or is a possible Turkic 'I'.
  */
-Py_LOCAL_INLINE(BOOL) same_char_ign_turkic(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) same_char_ign_turkic(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, Py_UCS4 ch1, Py_UCS4 ch2) {
     int count;
     Py_UCS4 cases[RE_MAX_CASES];
     int i;
 
     if (ch1 == ch2)
-        return TRUE;
+        return true;
 
     if (!encoding->possible_turkic(locale_info, ch1))
-        return FALSE;
+        return false;
 
     count = encoding->all_turkic_i(locale_info, ch1, cases);
 
     for (i = 1; i < count; i++) {
         if (cases[i] == ch2)
-            return TRUE;
+            return true;
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Wrapper for calling 'same_char' via a pointer. */
-static BOOL same_char_ign_wrapper(RE_EncodingTable* encoding, RE_LocaleInfo*
+static bool same_char_ign_wrapper(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, Py_UCS4 ch1, Py_UCS4 ch2) {
     return same_char_ign(encoding, locale_info, ch1, ch2);
 }
 
 /* Checks whether a character is anything except a newline. */
-Py_LOCAL_INLINE(BOOL) matches_ANY(RE_EncodingTable* encoding, RE_Node* node,
+Py_LOCAL_INLINE(bool) matches_ANY(RE_EncodingTable* encoding, RE_Node* node,
   Py_UCS4 ch) {
     return ch != '\n';
 }
 
 /* Checks whether a character is anything except a line separator. */
-Py_LOCAL_INLINE(BOOL) matches_ANY_U(RE_EncodingTable* encoding, RE_Node* node,
+Py_LOCAL_INLINE(bool) matches_ANY_U(RE_EncodingTable* encoding, RE_Node* node,
   Py_UCS4 ch) {
     return !encoding->is_line_sep(ch);
 }
 
 /* Checks whether 2 characters are the same. */
-Py_LOCAL_INLINE(BOOL) matches_CHARACTER(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) matches_CHARACTER(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
     return same_char(node->values[0], ch);
 }
 
 /* Checks whether 2 characters are the same, ignoring case. */
-Py_LOCAL_INLINE(BOOL) matches_CHARACTER_IGN(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) matches_CHARACTER_IGN(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
     return same_char_ign(encoding, locale_info, node->values[0], ch);
 }
 
 /* Checks whether a character has a property. */
-Py_LOCAL_INLINE(BOOL) matches_PROPERTY(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) matches_PROPERTY(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
-    return encoding->has_property(locale_info, node->values[0], ch);
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        return ascii_encoding.has_property(locale_info, node->values[0], ch);
+    case UNICODE_ENCODING:
+        return unicode_encoding.has_property(locale_info, node->values[0], ch);
+    default:
+        return encoding->has_property(locale_info, node->values[0], ch);
+    }
 }
 
 /* Checks whether a character has a property, ignoring case. */
-Py_LOCAL_INLINE(BOOL) matches_PROPERTY_IGN(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) matches_PROPERTY_IGN(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
-    RE_UINT32 property;
-    RE_UINT32 prop;
+    uint32_t property;
+    uint32_t prop;
 
     property = node->values[0];
     prop = property >> 16;
+
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        encoding = &ascii_encoding;
+        break;
+    case UNICODE_ENCODING:
+        encoding = &unicode_encoding;
+        break;
+    }
 
     /* We need to do special handling of case-sensitive properties according to
      * the 'encoding'.
@@ -2921,14 +3033,14 @@ Py_LOCAL_INLINE(BOOL) matches_PROPERTY_IGN(RE_EncodingTable* encoding,
         /* We are working with Unicode. */
         if (property == RE_PROP_GC_LU || property == RE_PROP_GC_LL || property
           == RE_PROP_GC_LT) {
-            RE_UINT32 value;
+            uint32_t value;
 
             value = re_get_general_category(ch);
 
             return value == RE_PROP_LU || value == RE_PROP_LL || value ==
               RE_PROP_LT;
         } else if (prop == RE_PROP_UPPERCASE || prop == RE_PROP_LOWERCASE)
-            return (BOOL)re_get_cased(ch);
+            return (bool)re_get_cased(ch);
 
         /* The property is case-insensitive. */
         return unicode_has_property(property, ch);
@@ -2936,14 +3048,14 @@ Py_LOCAL_INLINE(BOOL) matches_PROPERTY_IGN(RE_EncodingTable* encoding,
         /* We are working with ASCII. */
         if (property == RE_PROP_GC_LU || property == RE_PROP_GC_LL || property
           == RE_PROP_GC_LT) {
-            RE_UINT32 value;
+            uint32_t value;
 
             value = re_get_general_category(ch);
 
             return value == RE_PROP_LU || value == RE_PROP_LL || value ==
               RE_PROP_LT;
         } else if (prop == RE_PROP_UPPERCASE || prop == RE_PROP_LOWERCASE)
-            return (BOOL)re_get_cased(ch);
+            return (bool)re_get_cased(ch);
 
         /* The property is case-insensitive. */
         return ascii_has_property(property, ch);
@@ -2963,31 +3075,34 @@ Py_LOCAL_INLINE(BOOL) matches_PROPERTY_IGN(RE_EncodingTable* encoding,
 }
 
 /* Checks whether a character is in a range. */
-Py_LOCAL_INLINE(BOOL) matches_RANGE(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) matches_RANGE(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, RE_Node* node, Py_UCS4 ch) {
     return in_range(node->values[0], node->values[1], ch);
 }
 
 /* Checks whether a character is in a range, ignoring case. */
-Py_LOCAL_INLINE(BOOL) matches_RANGE_IGN(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) matches_RANGE_IGN(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
     return in_range_ign(encoding, locale_info, node->values[0],
       node->values[1], ch);
 }
 
-Py_LOCAL_INLINE(BOOL) in_set_diff(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) in_set_diff(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, RE_Node* node, Py_UCS4 ch);
-Py_LOCAL_INLINE(BOOL) in_set_inter(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) in_set_inter(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, RE_Node* node, Py_UCS4 ch);
-Py_LOCAL_INLINE(BOOL) in_set_sym_diff(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) in_set_sym_diff(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch);
-Py_LOCAL_INLINE(BOOL) in_set_union(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) in_set_union(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, RE_Node* node, Py_UCS4 ch);
 
 /* Checks whether a character matches a set member. */
-Py_LOCAL_INLINE(BOOL) matches_member(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) matches_member(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, RE_Node* member, Py_UCS4 ch) {
     switch (member->op) {
+    case RE_OP_ANY_ALL:
+        TRACE(("%s\n", re_op_text[member->op]))
+        return true;
     case RE_OP_CHARACTER:
         /* values are: char_code */
         TRACE(("%s %d %d\n", re_op_text[member->op], member->match,
@@ -2997,7 +3112,15 @@ Py_LOCAL_INLINE(BOOL) matches_member(RE_EncodingTable* encoding, RE_LocaleInfo*
         /* values are: property */
         TRACE(("%s %d %d\n", re_op_text[member->op], member->match,
           member->values[0]))
-        return encoding->has_property(locale_info, member->values[0], ch);
+
+        switch (ENCODING_KIND(member)) {
+        case ASCII_ENCODING:
+            return ascii_encoding.has_property(locale_info, member->values[0], ch);
+        case UNICODE_ENCODING:
+            return unicode_encoding.has_property(locale_info, member->values[0], ch);
+        default:
+            return encoding->has_property(locale_info, member->values[0], ch);
+        }
     case RE_OP_RANGE:
         /* values are: lower, upper */
         TRACE(("%s %d %d %d\n", re_op_text[member->op], member->match,
@@ -3024,17 +3147,17 @@ Py_LOCAL_INLINE(BOOL) matches_member(RE_EncodingTable* encoding, RE_LocaleInfo*
 
         for (i = 0; i < member->value_count; i++) {
             if (ch == member->values[i])
-                return TRUE;
+                return true;
         }
-        return FALSE;
+        return false;
     }
     default:
-        return FALSE;
+        return false;
     }
 }
 
 /* Checks whether a character matches a set member, ignoring case. */
-Py_LOCAL_INLINE(BOOL) matches_member_ign(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) matches_member_ign(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* member, int case_count, Py_UCS4* cases)
   {
     int i;
@@ -3046,7 +3169,7 @@ Py_LOCAL_INLINE(BOOL) matches_member_ign(RE_EncodingTable* encoding,
             TRACE(("%s %d %d\n", re_op_text[member->op], member->match,
               member->values[0]))
             if (cases[i] == member->values[0])
-                return TRUE;
+                return true;
             break;
         case RE_OP_PROPERTY:
             /* values are: property */
@@ -3054,34 +3177,34 @@ Py_LOCAL_INLINE(BOOL) matches_member_ign(RE_EncodingTable* encoding,
               member->values[0]))
             if (encoding->has_property(locale_info, member->values[0],
               cases[i]))
-                return TRUE;
+                return true;
             break;
         case RE_OP_RANGE:
             /* values are: lower, upper */
             TRACE(("%s %d %d %d\n", re_op_text[member->op], member->match,
               member->values[0], member->values[1]))
             if (in_range(member->values[0], member->values[1], cases[i]))
-                return TRUE;
+                return true;
             break;
         case RE_OP_SET_DIFF:
             TRACE(("%s\n", re_op_text[member->op]))
             if (in_set_diff(encoding, locale_info, member, cases[i]))
-                return TRUE;
+                return true;
             break;
         case RE_OP_SET_INTER:
             TRACE(("%s\n", re_op_text[member->op]))
             if (in_set_inter(encoding, locale_info, member, cases[i]))
-                return TRUE;
+                return true;
             break;
         case RE_OP_SET_SYM_DIFF:
             TRACE(("%s\n", re_op_text[member->op]))
             if (in_set_sym_diff(encoding, locale_info, member, cases[i]))
-                return TRUE;
+                return true;
             break;
         case RE_OP_SET_UNION:
             TRACE(("%s\n", re_op_text[member->op]))
             if (in_set_union(encoding, locale_info, member, cases[i]))
-                return TRUE;
+                return true;
             break;
         case RE_OP_STRING:
         {
@@ -3091,42 +3214,42 @@ Py_LOCAL_INLINE(BOOL) matches_member_ign(RE_EncodingTable* encoding,
 
             for (j = 0; j < member->value_count; j++) {
                 if (cases[i] == member->values[j])
-                    return TRUE;
+                    return true;
             }
             break;
         }
         default:
-            return TRUE;
+            return true;
         }
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Checks whether a character is in a set difference. */
-Py_LOCAL_INLINE(BOOL) in_set_diff(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) in_set_diff(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, RE_Node* node, Py_UCS4 ch) {
     RE_Node* member;
 
     member = node->nonstring.next_2.node;
 
     if (matches_member(encoding, locale_info, member, ch) != member->match)
-        return FALSE;
+        return false;
 
     member = member->next_1.node;
 
     while (member) {
         if (matches_member(encoding, locale_info, member, ch) == member->match)
-            return FALSE;
+            return false;
 
         member = member->next_1.node;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a character is in a set difference, ignoring case. */
-Py_LOCAL_INLINE(BOOL) in_set_diff_ign(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) in_set_diff_ign(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, int case_count, Py_UCS4* cases) {
     RE_Node* member;
 
@@ -3134,23 +3257,23 @@ Py_LOCAL_INLINE(BOOL) in_set_diff_ign(RE_EncodingTable* encoding,
 
     if (matches_member_ign(encoding, locale_info, member, case_count, cases) !=
       member->match)
-        return FALSE;
+        return false;
 
     member = member->next_1.node;
 
     while (member) {
         if (matches_member_ign(encoding, locale_info, member, case_count,
           cases) == member->match)
-            return FALSE;
+            return false;
 
         member = member->next_1.node;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a character is in a set intersection. */
-Py_LOCAL_INLINE(BOOL) in_set_inter(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) in_set_inter(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, RE_Node* node, Py_UCS4 ch) {
     RE_Node* member;
 
@@ -3158,16 +3281,16 @@ Py_LOCAL_INLINE(BOOL) in_set_inter(RE_EncodingTable* encoding, RE_LocaleInfo*
 
     while (member) {
         if (matches_member(encoding, locale_info, member, ch) != member->match)
-            return FALSE;
+            return false;
 
         member = member->next_1.node;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a character is in a set intersection, ignoring case. */
-Py_LOCAL_INLINE(BOOL) in_set_inter_ign(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) in_set_inter_ign(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, int case_count, Py_UCS4* cases) {
     RE_Node* member;
 
@@ -3176,23 +3299,23 @@ Py_LOCAL_INLINE(BOOL) in_set_inter_ign(RE_EncodingTable* encoding,
     while (member) {
         if (matches_member_ign(encoding, locale_info, member, case_count,
           cases) != member->match)
-            return FALSE;
+            return false;
 
         member = member->next_1.node;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a character is in a set symmetric difference. */
-Py_LOCAL_INLINE(BOOL) in_set_sym_diff(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) in_set_sym_diff(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
     RE_Node* member;
-    BOOL result;
+    bool result;
 
     member = node->nonstring.next_2.node;
 
-    result = FALSE;
+    result = false;
 
     while (member) {
         if (matches_member(encoding, locale_info, member, ch) == member->match)
@@ -3206,14 +3329,14 @@ Py_LOCAL_INLINE(BOOL) in_set_sym_diff(RE_EncodingTable* encoding,
 
 /* Checks whether a character is in a set symmetric difference, ignoring case.
  */
-Py_LOCAL_INLINE(BOOL) in_set_sym_diff_ign(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) in_set_sym_diff_ign(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, int case_count, Py_UCS4* cases) {
     RE_Node* member;
-    BOOL result;
+    bool result;
 
     member = node->nonstring.next_2.node;
 
-    result = FALSE;
+    result = false;
 
     while (member) {
         if (matches_member_ign(encoding, locale_info, member, case_count,
@@ -3227,7 +3350,7 @@ Py_LOCAL_INLINE(BOOL) in_set_sym_diff_ign(RE_EncodingTable* encoding,
 }
 
 /* Checks whether a character is in a set union. */
-Py_LOCAL_INLINE(BOOL) in_set_union(RE_EncodingTable* encoding, RE_LocaleInfo*
+Py_LOCAL_INLINE(bool) in_set_union(RE_EncodingTable* encoding, RE_LocaleInfo*
   locale_info, RE_Node* node, Py_UCS4 ch) {
     RE_Node* member;
 
@@ -3235,16 +3358,16 @@ Py_LOCAL_INLINE(BOOL) in_set_union(RE_EncodingTable* encoding, RE_LocaleInfo*
 
     while (member) {
         if (matches_member(encoding, locale_info, member, ch) == member->match)
-            return TRUE;
+            return true;
 
         member = member->next_1.node;
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Checks whether a character is in a set union, ignoring case. */
-Py_LOCAL_INLINE(BOOL) in_set_union_ign(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) in_set_union_ign(RE_EncodingTable* encoding,
   RE_LocaleInfo* locale_info, RE_Node* node, int case_count, Py_UCS4* cases) {
     RE_Node* member;
 
@@ -3253,16 +3376,16 @@ Py_LOCAL_INLINE(BOOL) in_set_union_ign(RE_EncodingTable* encoding,
     while (member) {
         if (matches_member_ign(encoding, locale_info, member, case_count,
           cases) == member->match)
-            return TRUE;
+            return true;
 
         member = member->next_1.node;
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Checks whether a character is in a set. */
-Py_LOCAL_INLINE(BOOL) matches_SET(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) matches_SET(RE_EncodingTable* encoding,
 RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
     switch (node->op) {
     case RE_OP_SET_DIFF:
@@ -3279,11 +3402,11 @@ RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
         return in_set_union(encoding, locale_info, node, ch);
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Checks whether a character is in a set, ignoring case. */
-Py_LOCAL_INLINE(BOOL) matches_SET_IGN(RE_EncodingTable* encoding,
+Py_LOCAL_INLINE(bool) matches_SET_IGN(RE_EncodingTable* encoding,
 RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
     Py_UCS4 cases[RE_MAX_CASES];
     int case_count;
@@ -3308,7 +3431,7 @@ RE_LocaleInfo* locale_info, RE_Node* node, Py_UCS4 ch) {
           cases);
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Resets a guard list. */
@@ -3336,9 +3459,12 @@ Py_LOCAL_INLINE(void) reset_guards(RE_State* state) {
     size_t i;
 
     /* Reset the guards for the repeats. */
-    for (i = 0; i < state->pattern->repeat_count; i++) {
-        reset_guard_list(&state->repeats[i].body_guard_list);
-        reset_guard_list(&state->repeats[i].tail_guard_list);
+    for (i = 0; i < state->active_repeat_count; i++) {
+        RE_RepeatData* repeat;
+
+        repeat = &state->repeats[state->active_repeat_indexes[i]];
+        reset_guard_list(&repeat->body_guard_list);
+        reset_guard_list(&repeat->tail_guard_list);
     }
 
     /* Reset the guards for the fuzzy sections. */
@@ -3373,16 +3499,17 @@ Py_LOCAL_INLINE(void) init_match(RE_State* state) {
         memset(state->fuzzy_counts, 0, sizeof(state->fuzzy_counts));
         state->fuzzy_node = NULL;
         state->fuzzy_changes.count = 0;
+        state->best_fuzzy_changes.count = 0;
     }
 
     state->total_errors = 0;
-    state->found_match = FALSE;
+    state->found_match = false;
     state->capture_change = 0;
     state->iterations = 0;
 }
 
 /* Checks whether a node matches only 1 character. */
-Py_LOCAL_INLINE(BOOL) node_matches_one_character(RE_Node* node) {
+Py_LOCAL_INLINE(bool) node_matches_one_character(RE_Node* node) {
     switch (node->op) {
     case RE_OP_ANY:
     case RE_OP_ANY_ALL:
@@ -3418,9 +3545,9 @@ Py_LOCAL_INLINE(BOOL) node_matches_one_character(RE_Node* node) {
     case RE_OP_SET_UNION_IGN:
     case RE_OP_SET_UNION_IGN_REV:
     case RE_OP_SET_UNION_REV:
-        return TRUE;
+        return true;
     default:
-        return FALSE;
+        return false;
     }
 }
 
@@ -3474,20 +3601,20 @@ Py_LOCAL_INLINE(RE_Node*) locate_test_start(RE_Node* node) {
 }
 
 /* Checks whether a character matches any of a set of case characters. */
-Py_LOCAL_INLINE(BOOL) any_case(Py_UCS4 ch, int case_count, Py_UCS4* cases) {
+Py_LOCAL_INLINE(bool) any_case(Py_UCS4 ch, int case_count, Py_UCS4* cases) {
     int i;
 
     for (i = 0; i < case_count; i++) {
         if (ch == cases[i])
-            return TRUE;
+            return true;
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Matches many ANYs, up to a limit. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_ANY(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
 
     text = state->text;
@@ -3542,7 +3669,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_ANY(RE_State* state, RE_Node* node,
 
 /* Matches many ANYs, up to a limit, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_ANY_REV(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
 
     text = state->text;
@@ -3597,7 +3724,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_ANY_REV(RE_State* state, RE_Node* node,
 
 /* Matches many ANY_Us, up to a limit. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_ANY_U(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
 
@@ -3675,7 +3802,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_ANY_U(RE_State* state, RE_Node* node,
 
 /* Matches many ANY_Us, up to a limit, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_ANY_U_REV(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
 
@@ -3753,7 +3880,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_ANY_U_REV(RE_State* state, RE_Node*
 
 /* Matches many CHARACTERs, up to a limit. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_CHARACTER(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     Py_UCS4 ch;
 
@@ -3811,7 +3938,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_CHARACTER(RE_State* state, RE_Node*
 
 /* Matches many CHARACTERs, up to a limit, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_CHARACTER_IGN(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     Py_UCS4 cases[RE_MAX_CASES];
     int case_count;
@@ -3874,7 +4001,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_CHARACTER_IGN(RE_State* state, RE_Node*
 
 /* Matches many CHARACTERs, up to a limit, backwards, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_CHARACTER_IGN_REV(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  RE_Node* node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     Py_UCS4 cases[RE_MAX_CASES];
     int case_count;
@@ -3937,7 +4064,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_CHARACTER_IGN_REV(RE_State* state,
 
 /* Matches many CHARACTERs, up to a limit, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_CHARACTER_REV(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     Py_UCS4 ch;
 
@@ -3995,7 +4122,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_CHARACTER_REV(RE_State* state, RE_Node*
 
 /* Matches many PROPERTYs, up to a limit. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4003,7 +4130,19 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY(RE_State* state, RE_Node* node,
 
     text = state->text;
     match = node->match == match;
-    encoding = state->encoding;
+
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        encoding = &ascii_encoding;
+        break;
+    case UNICODE_ENCODING:
+        encoding = &unicode_encoding;
+        break;
+    default:
+        encoding = state->encoding;
+        break;
+    }
+
     locale_info = state->locale_info;
     property = node->values[0];
 
@@ -4093,7 +4232,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY(RE_State* state, RE_Node* node,
 
 /* Matches many PROPERTYs, up to a limit, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_IGN(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4101,7 +4240,19 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_IGN(RE_State* state, RE_Node*
 
     text = state->text;
     match = node->match == match;
-    encoding = state->encoding;
+
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        encoding = &ascii_encoding;
+        break;
+    case UNICODE_ENCODING:
+        encoding = &unicode_encoding;
+        break;
+    default:
+        encoding = state->encoding;
+        break;
+    }
+
     locale_info = state->locale_info;
     property = node->values[0];
 
@@ -4191,7 +4342,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_IGN(RE_State* state, RE_Node*
 
 /* Matches many PROPERTYs, up to a limit, backwards, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_IGN_REV(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  RE_Node* node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4199,7 +4350,19 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_IGN_REV(RE_State* state,
 
     text = state->text;
     match = node->match == match;
-    encoding = state->encoding;
+
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        encoding = &ascii_encoding;
+        break;
+    case UNICODE_ENCODING:
+        encoding = &unicode_encoding;
+        break;
+    default:
+        encoding = state->encoding;
+        break;
+    }
+
     locale_info = state->locale_info;
     property = node->values[0];
 
@@ -4289,7 +4452,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_IGN_REV(RE_State* state,
 
 /* Matches many PROPERTYs, up to a limit, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_REV(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4297,7 +4460,19 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_REV(RE_State* state, RE_Node*
 
     text = state->text;
     match = node->match == match;
-    encoding = state->encoding;
+
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        encoding = &ascii_encoding;
+        break;
+    case UNICODE_ENCODING:
+        encoding = &unicode_encoding;
+        break;
+    default:
+        encoding = state->encoding;
+        break;
+    }
+
     locale_info = state->locale_info;
     property = node->values[0];
 
@@ -4387,7 +4562,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_PROPERTY_REV(RE_State* state, RE_Node*
 
 /* Matches many RANGEs, up to a limit. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_RANGE(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4450,7 +4625,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_RANGE(RE_State* state, RE_Node* node,
 
 /* Matches many RANGEs, up to a limit, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_RANGE_IGN(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4513,7 +4688,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_RANGE_IGN(RE_State* state, RE_Node*
 
 /* Matches many RANGEs, up to a limit, backwards, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_RANGE_IGN_REV(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4576,7 +4751,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_RANGE_IGN_REV(RE_State* state, RE_Node*
 
 /* Matches many RANGEs, up to a limit, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_RANGE_REV(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4639,7 +4814,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_RANGE_REV(RE_State* state, RE_Node*
 
 /* Matches many SETs, up to a limit. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_SET(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4702,7 +4877,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_SET(RE_State* state, RE_Node* node,
 
 /* Matches many SETs, up to a limit, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_SET_IGN(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4765,7 +4940,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_SET_IGN(RE_State* state, RE_Node* node,
 
 /* Matches many SETs, up to a limit, backwards, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_SET_IGN_REV(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4828,7 +5003,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_SET_IGN_REV(RE_State* state, RE_Node*
 
 /* Matches many SETs, up to a limit, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) match_many_SET_REV(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL match) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool match) {
     void* text;
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -4891,10 +5066,10 @@ Py_LOCAL_INLINE(Py_ssize_t) match_many_SET_REV(RE_State* state, RE_Node* node,
 
 /* Counts a repeated character pattern. */
 Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
-  text_pos, size_t max_count, BOOL* is_partial) {
+  text_pos, size_t max_count, bool* is_partial) {
     size_t count;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     if (max_count < 1)
         return 0;
@@ -4904,7 +5079,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_ANY(state, node, text_pos, text_pos +
-          (Py_ssize_t)count, TRUE) - text_pos);
+          (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -4928,7 +5103,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_ANY_REV(state, node, text_pos,
-          text_pos - (Py_ssize_t)count, TRUE));
+          text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -4938,7 +5113,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_ANY_U(state, node, text_pos, text_pos +
-          (Py_ssize_t)count, TRUE) - text_pos);
+          (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -4948,7 +5123,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_ANY_U_REV(state, node, text_pos,
-          text_pos - (Py_ssize_t)count, TRUE));
+          text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -4958,7 +5133,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_CHARACTER(state, node, text_pos, text_pos +
-          (Py_ssize_t)count, TRUE) - text_pos);
+          (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -4968,7 +5143,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_CHARACTER_IGN(state, node, text_pos,
-          text_pos + (Py_ssize_t)count, TRUE) - text_pos);
+          text_pos + (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -4978,7 +5153,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_CHARACTER_IGN_REV(state, node,
-          text_pos, text_pos - (Py_ssize_t)count, TRUE));
+          text_pos, text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -4988,7 +5163,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_CHARACTER_REV(state, node,
-          text_pos, text_pos - (Py_ssize_t)count, TRUE));
+          text_pos, text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -4998,7 +5173,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_PROPERTY(state, node, text_pos, text_pos +
-          (Py_ssize_t)count, TRUE) - text_pos);
+          (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -5008,7 +5183,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_PROPERTY_IGN(state, node, text_pos,
-          text_pos + (Py_ssize_t)count, TRUE) - text_pos);
+          text_pos + (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -5018,7 +5193,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_PROPERTY_IGN_REV(state, node,
-          text_pos, text_pos - (Py_ssize_t)count, TRUE));
+          text_pos, text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -5028,7 +5203,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_PROPERTY_REV(state, node,
-          text_pos, text_pos - (Py_ssize_t)count, TRUE));
+          text_pos, text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -5038,7 +5213,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_RANGE(state, node, text_pos, text_pos +
-          (Py_ssize_t)count, TRUE) - text_pos);
+          (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -5048,7 +5223,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_RANGE_IGN(state, node, text_pos, text_pos +
-          (Py_ssize_t)count, TRUE) - text_pos);
+          (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -5058,7 +5233,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_RANGE_IGN_REV(state, node,
-          text_pos, text_pos - (Py_ssize_t)count, TRUE));
+          text_pos, text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -5068,7 +5243,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_RANGE_REV(state, node, text_pos,
-          text_pos - (Py_ssize_t)count, TRUE));
+          text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -5081,7 +5256,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_SET(state, node, text_pos, text_pos +
-          (Py_ssize_t)count, TRUE) - text_pos);
+          (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -5094,7 +5269,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(state->slice_end - text_pos), max_count);
 
         count = (size_t)(match_many_SET_IGN(state, node, text_pos, text_pos +
-          (Py_ssize_t)count, TRUE) - text_pos);
+          (Py_ssize_t)count, true) - text_pos);
 
         *is_partial = count == (size_t)(state->text_end - text_pos) && count
           < max_count && state->partial_side == RE_PARTIAL_RIGHT;
@@ -5107,7 +5282,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_SET_IGN_REV(state, node,
-          text_pos, text_pos - (Py_ssize_t)count, TRUE));
+          text_pos, text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -5120,7 +5295,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
         count = min_size_t((size_t)(text_pos - state->slice_start), max_count);
 
         count = (size_t)(text_pos - match_many_SET_REV(state, node, text_pos,
-          text_pos - (Py_ssize_t)count, TRUE));
+          text_pos - (Py_ssize_t)count, true));
 
         *is_partial = count == (size_t)(text_pos) && count < max_count &&
           state->partial_side == RE_PARTIAL_LEFT;
@@ -5133,7 +5308,7 @@ Py_LOCAL_INLINE(size_t) count_one(RE_State* state, RE_Node* node, Py_ssize_t
 
 /* Performs a simple string search. */
 Py_LOCAL_INLINE(Py_ssize_t) simple_string_search(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL* is_partial) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool* is_partial) {
     Py_ssize_t length;
     RE_CODE* values;
     Py_UCS4 check_char;
@@ -5142,7 +5317,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search(RE_State* state, RE_Node*
     values = node->values;
     check_char = values[0];
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     switch (state->charsize) {
     case 1:
@@ -5166,7 +5341,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_RIGHT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5207,7 +5382,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_RIGHT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5248,7 +5423,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_RIGHT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5273,7 +5448,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search(RE_State* state, RE_Node*
     /* Off the end of the text. */
     if (state->partial_side == RE_PARTIAL_RIGHT) {
         /* Partial match. */
-        *is_partial = TRUE;
+        *is_partial = true;
         return text_pos;
     }
 
@@ -5282,7 +5457,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search(RE_State* state, RE_Node*
 
 /* Performs a simple string search, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL* is_partial) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool* is_partial) {
     Py_ssize_t length;
     RE_CODE* values;
     RE_EncodingTable* encoding;
@@ -5296,7 +5471,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign(RE_State* state, RE_Node*
     locale_info = state->locale_info;
     case_count = encoding->all_cases(locale_info, values[0], cases);
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     switch (state->charsize) {
     case 1:
@@ -5320,7 +5495,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_RIGHT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5362,7 +5537,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_RIGHT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5404,7 +5579,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_RIGHT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5430,7 +5605,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign(RE_State* state, RE_Node*
     /* Off the end of the text. */
     if (state->partial_side == RE_PARTIAL_RIGHT) {
         /* Partial match. */
-        *is_partial = TRUE;
+        *is_partial = true;
         return text_pos;
     }
 
@@ -5439,7 +5614,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign(RE_State* state, RE_Node*
 
 /* Performs a simple string search, backwards, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL* is_partial) {
+  RE_Node* node, Py_ssize_t text_pos, Py_ssize_t limit, bool* is_partial) {
     Py_ssize_t length;
     RE_CODE* values;
     RE_EncodingTable* encoding;
@@ -5453,7 +5628,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign_rev(RE_State* state,
     locale_info = state->locale_info;
     case_count = encoding->all_cases(locale_info, values[length - 1], cases);
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     switch (state->charsize) {
     case 1:
@@ -5477,7 +5652,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign_rev(RE_State* state,
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_LEFT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5519,7 +5694,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign_rev(RE_State* state,
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_LEFT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5561,7 +5736,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign_rev(RE_State* state,
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_LEFT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5587,7 +5762,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign_rev(RE_State* state,
     /* Off the end of the text. */
     if (state->partial_side == RE_PARTIAL_LEFT) {
         /* Partial match. */
-        *is_partial = TRUE;
+        *is_partial = true;
         return text_pos;
     }
 
@@ -5596,7 +5771,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_ign_rev(RE_State* state,
 
 /* Performs a simple string search, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_rev(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL* is_partial) {
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool* is_partial) {
     Py_ssize_t length;
     RE_CODE* values;
     Py_UCS4 check_char;
@@ -5605,7 +5780,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_rev(RE_State* state, RE_Node*
     values = node->values;
     check_char = values[length - 1];
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     switch (state->charsize) {
     case 1:
@@ -5629,7 +5804,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_rev(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_LEFT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5671,7 +5846,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_rev(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_LEFT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5713,7 +5888,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_rev(RE_State* state, RE_Node*
                         /* Off the end of the text. */
                         if (state->partial_side == RE_PARTIAL_LEFT) {
                             /* Partial match. */
-                            *is_partial = TRUE;
+                            *is_partial = true;
                             return text_ptr - text;
                         }
 
@@ -5739,7 +5914,7 @@ Py_LOCAL_INLINE(Py_ssize_t) simple_string_search_rev(RE_State* state, RE_Node*
     /* Off the end of the text. */
     if (state->partial_side == RE_PARTIAL_LEFT) {
         /* Partial match. */
-        *is_partial = TRUE;
+        *is_partial = true;
         return text_pos;
     }
 
@@ -6199,7 +6374,7 @@ Py_LOCAL_INLINE(Py_ssize_t) fast_string_search_rev(RE_State* state, RE_Node*
 }
 
 /* Builds the tables for a Boyer-Moore fast string search. */
-Py_LOCAL_INLINE(BOOL) build_fast_tables(RE_State* state, RE_Node* node, BOOL
+Py_LOCAL_INLINE(bool) build_fast_tables(RE_State* state, RE_Node* node, bool
   ignore) {
     Py_ssize_t length;
     RE_CODE* values;
@@ -6208,10 +6383,10 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables(RE_State* state, RE_Node* node, BOOL
     Py_UCS4 ch;
     Py_ssize_t last_pos;
     Py_ssize_t pos;
-    BOOL (*is_same_char)(RE_EncodingTable* encoding, RE_LocaleInfo*
+    bool (*is_same_char)(RE_EncodingTable* encoding, RE_LocaleInfo*
       locale_info, Py_UCS4 ch1, Py_UCS4 ch2);
     Py_ssize_t suffix_len;
-    BOOL saved_start;
+    bool saved_start;
     Py_ssize_t s;
     Py_ssize_t i;
     Py_ssize_t s_start;
@@ -6220,7 +6395,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables(RE_State* state, RE_Node* node, BOOL
     length = (Py_ssize_t)node->value_count;
 
     if (length < RE_MIN_FAST_LENGTH)
-        return TRUE;
+        return true;
 
     values = node->values;
     bad = (Py_ssize_t*)re_alloc(256 * sizeof(bad[0]));
@@ -6230,7 +6405,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables(RE_State* state, RE_Node* node, BOOL
         re_dealloc(bad);
         re_dealloc(good);
 
-        return FALSE;
+        return false;
     }
 
     for (ch = 0; ch < 0x100; ch++)
@@ -6260,7 +6435,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables(RE_State* state, RE_Node* node, BOOL
 
     suffix_len = 2;
     pos = length - suffix_len;
-    saved_start = FALSE;
+    saved_start = false;
     s = pos - 1;
     i = suffix_len - 1;
     s_start = s;
@@ -6292,7 +6467,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables(RE_State* state, RE_Node* node, BOOL
             --s;
             if (!saved_start) {
                 s_start = s;
-                saved_start = TRUE;
+                saved_start = true;
             }
         } else {
             /* Calculate the suffix offset. */
@@ -6305,7 +6480,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables(RE_State* state, RE_Node* node, BOOL
             /* Where's a good place to start searching? */
             if (saved_start) {
                 s = s_start;
-                saved_start = FALSE;
+                saved_start = false;
             } else
                 --s;
 
@@ -6327,12 +6502,12 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables(RE_State* state, RE_Node* node, BOOL
     node->string.bad_character_offset = bad;
     node->string.good_suffix_offset = good;
 
-    return TRUE;
+    return true;
 }
 
 /* Builds the tables for a Boyer-Moore fast string search, backwards. */
-Py_LOCAL_INLINE(BOOL) build_fast_tables_rev(RE_State* state, RE_Node* node,
-  BOOL ignore) {
+Py_LOCAL_INLINE(bool) build_fast_tables_rev(RE_State* state, RE_Node* node,
+  bool ignore) {
     Py_ssize_t length;
     RE_CODE* values;
     Py_ssize_t* bad;
@@ -6340,10 +6515,10 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables_rev(RE_State* state, RE_Node* node,
     Py_UCS4 ch;
     Py_ssize_t last_pos;
     Py_ssize_t pos;
-    BOOL (*is_same_char)(RE_EncodingTable* encoding, RE_LocaleInfo*
+    bool (*is_same_char)(RE_EncodingTable* encoding, RE_LocaleInfo*
       locale_info, Py_UCS4 ch1, Py_UCS4 ch2);
     Py_ssize_t suffix_len;
-    BOOL saved_start;
+    bool saved_start;
     Py_ssize_t s;
     Py_ssize_t i;
     Py_ssize_t s_start;
@@ -6352,7 +6527,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables_rev(RE_State* state, RE_Node* node,
     length = (Py_ssize_t)node->value_count;
 
     if (length < RE_MIN_FAST_LENGTH)
-        return TRUE;
+        return true;
 
     values = node->values;
     bad = (Py_ssize_t*)re_alloc(256 * sizeof(bad[0]));
@@ -6362,7 +6537,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables_rev(RE_State* state, RE_Node* node,
         re_dealloc(bad);
         re_dealloc(good);
 
-        return FALSE;
+        return false;
     }
 
     for (ch = 0; ch < 0x100; ch++)
@@ -6392,7 +6567,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables_rev(RE_State* state, RE_Node* node,
 
     suffix_len = 2;
     pos = suffix_len - 1;
-    saved_start = FALSE;
+    saved_start = false;
     s = pos + 1;
     i = suffix_len - 1;
     s_start = s;
@@ -6424,7 +6599,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables_rev(RE_State* state, RE_Node* node,
             ++s;
             if (!saved_start) {
                 s_start = s;
-                saved_start = TRUE;
+                saved_start = true;
             }
         } else {
             /* Calculate the suffix offset. */
@@ -6437,7 +6612,7 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables_rev(RE_State* state, RE_Node* node,
             /* Where's a good place to start searching? */
             if (saved_start) {
                 s = s_start;
-                saved_start = FALSE;
+                saved_start = false;
             } else
                 ++s;
 
@@ -6459,30 +6634,64 @@ Py_LOCAL_INLINE(BOOL) build_fast_tables_rev(RE_State* state, RE_Node* node,
     node->string.bad_character_offset = bad;
     node->string.good_suffix_offset = good;
 
-    return TRUE;
+    return true;
+}
+
+/* Gets the status of a node in a thread-safe way. */
+Py_LOCAL_INLINE(RE_STATUS_T) safe_get_status(RE_Node* node) {
+    #if defined(Py_GIL_DISABLED)
+    return _Py_atomic_load_uint32_relaxed(&node->status);
+    #else
+    return node->status;
+    #endif
+}
+
+/* Sets the status of a node in a thread-safe way. */
+Py_LOCAL_INLINE(void) safe_set_status(RE_Node* node, RE_STATUS_T status) {
+    #if defined(Py_GIL_DISABLED)
+    _Py_atomic_or_uint32(&node->status, status);
+    #else
+    node->status |= status;
+    #endif
+}
+
+/* Locks a pattern in a thread-safe way. */
+Py_LOCAL_INLINE(void) lock_pattern(RE_State* state) {
+    acquire_GIL(state);
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&state->pattern->mutex);
+    #endif
+}
+
+/* Unlocks a pattern in a thread-safe way. */
+Py_LOCAL_INLINE(void) unlock_pattern(RE_State* state) {
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&state->pattern->mutex);
+    #endif
+    release_GIL(state);
 }
 
 /* Performs a string search. */
 Py_LOCAL_INLINE(Py_ssize_t) string_search(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL try_fast, BOOL* is_partial) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool try_fast, bool* is_partial) {
     Py_ssize_t found_pos;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     /* Has the node been initialised for fast searching, if necessary? */
-    if (try_fast && !(node->status & RE_STATUS_FAST_INIT)) {
+    if (try_fast && !(safe_get_status(node) & RE_STATUS_FAST_INIT)) {
         /* Ideally the pattern should immutable and shareable across threads.
          * Internally, however, it isn't. For safety we need to hold the GIL.
          */
-        acquire_GIL(state);
+        lock_pattern(state);
 
         /* Double-check because of multithreading. */
         if (!(node->status & RE_STATUS_FAST_INIT)) {
-            build_fast_tables(state, node, FALSE);
-            node->status |= RE_STATUS_FAST_INIT;
+            build_fast_tables(state, node, false);
+            safe_set_status(node, RE_STATUS_FAST_INIT);
         }
 
-        release_GIL(state);
+        unlock_pattern(state);
     }
 
     if (try_fast && node->string.bad_character_offset) {
@@ -6490,12 +6699,15 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search(RE_State* state, RE_Node* node,
          * (i.e. not truncated).
          */
         found_pos = fast_string_search(state, node, text_pos, limit);
-        if (found_pos < 0 && state->partial_side == RE_PARTIAL_RIGHT)
+        if (found_pos < 0 && state->partial_side == RE_PARTIAL_RIGHT) {
+            Py_ssize_t start_pos;
+
             /* We didn't find the string, but it could've been truncated, so
              * try again, starting close to the end.
              */
-            found_pos = simple_string_search(state, node, limit -
-              (Py_ssize_t)(node->value_count - 1), limit, is_partial);
+            start_pos = max_ssize_t(limit - (Py_ssize_t)(node->value_count - 1), text_pos);
+            found_pos = simple_string_search(state, node, start_pos, limit, is_partial);
+        }
     } else
         found_pos = simple_string_search(state, node, text_pos, limit,
           is_partial);
@@ -6505,7 +6717,7 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search(RE_State* state, RE_Node* node,
 
 /* Performs a string search, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) string_search_fld(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, Py_ssize_t* new_pos, BOOL* is_partial)
+  Py_ssize_t text_pos, Py_ssize_t limit, Py_ssize_t* new_pos, bool* is_partial)
   {
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -6534,7 +6746,7 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_fld(RE_State* state, RE_Node* node,
     length = (Py_ssize_t)node->value_count;
     s_pos = 0;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     while (s_pos < length || f_pos < folded_len) {
         if (f_pos >= folded_len) {
@@ -6542,7 +6754,7 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_fld(RE_State* state, RE_Node* node,
             if (text_pos >= limit) {
                 if (text_pos >= state->text_end && state->partial_side ==
                   RE_PARTIAL_RIGHT) {
-                    *is_partial = TRUE;
+                    *is_partial = true;
                     return start_pos;
                 }
 
@@ -6579,7 +6791,7 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_fld(RE_State* state, RE_Node* node,
 
 /* Performs a string search, backwards, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) string_search_fld_rev(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, Py_ssize_t* new_pos, BOOL*
+  node, Py_ssize_t text_pos, Py_ssize_t limit, Py_ssize_t* new_pos, bool*
   is_partial) {
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
@@ -6608,14 +6820,14 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_fld_rev(RE_State* state, RE_Node*
     length = (Py_ssize_t)node->value_count;
     s_pos = 0;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     while (s_pos < length || f_pos < folded_len) {
         if (f_pos >= folded_len) {
             /* Fetch and casefold another character. */
             if (text_pos <= limit) {
                 if (text_pos <= state->text_start && state->partial_side == RE_PARTIAL_LEFT) {
-                    *is_partial = TRUE;
+                    *is_partial = true;
                     return start_pos;
                 }
 
@@ -6652,25 +6864,25 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_fld_rev(RE_State* state, RE_Node*
 
 /* Performs a string search, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) string_search_ign(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL try_fast, BOOL* is_partial) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool try_fast, bool* is_partial) {
     Py_ssize_t found_pos;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     /* Has the node been initialised for fast searching, if necessary? */
-    if (try_fast && !(node->status & RE_STATUS_FAST_INIT)) {
+    if (try_fast && !(safe_get_status(node) & RE_STATUS_FAST_INIT)) {
         /* Ideally the pattern should immutable and shareable across threads.
          * Internally, however, it isn't. For safety we need to hold the GIL.
          */
-        acquire_GIL(state);
+        lock_pattern(state);
 
         /* Double-check because of multithreading. */
         if (!(node->status & RE_STATUS_FAST_INIT)) {
-            build_fast_tables(state, node, TRUE);
-            node->status |= RE_STATUS_FAST_INIT;
+            build_fast_tables(state, node, true);
+            safe_set_status(node, RE_STATUS_FAST_INIT);
         }
 
-        release_GIL(state);
+        unlock_pattern(state);
     }
 
     if (try_fast && node->string.bad_character_offset) {
@@ -6678,12 +6890,15 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_ign(RE_State* state, RE_Node* node,
          * (i.e. not truncated).
          */
         found_pos = fast_string_search_ign(state, node, text_pos, limit);
-        if (found_pos < 0 && state->partial_side == RE_PARTIAL_RIGHT)
+        if (found_pos < 0 && state->partial_side == RE_PARTIAL_RIGHT) {
+            Py_ssize_t start_pos;
+
             /* We didn't find the string, but it could've been truncated, so
              * try again, starting close to the end.
              */
-            found_pos = simple_string_search_ign(state, node, limit -
-              (Py_ssize_t)(node->value_count - 1), limit, is_partial);
+            start_pos = max_ssize_t(limit - (Py_ssize_t)(node->value_count - 1), text_pos);
+            found_pos = simple_string_search_ign(state, node, start_pos, limit, is_partial);
+        }
     } else
         found_pos = simple_string_search_ign(state, node, text_pos, limit,
           is_partial);
@@ -6693,26 +6908,26 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_ign(RE_State* state, RE_Node* node,
 
 /* Performs a string search, backwards, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) string_search_ign_rev(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t limit, BOOL try_fast, BOOL* is_partial)
+  node, Py_ssize_t text_pos, Py_ssize_t limit, bool try_fast, bool* is_partial)
   {
     Py_ssize_t found_pos;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     /* Has the node been initialised for fast searching, if necessary? */
-    if (try_fast && !(node->status & RE_STATUS_FAST_INIT)) {
+    if (try_fast && !(safe_get_status(node) & RE_STATUS_FAST_INIT)) {
         /* Ideally the pattern should immutable and shareable across threads.
          * Internally, however, it isn't. For safety we need to hold the GIL.
          */
-        acquire_GIL(state);
+        lock_pattern(state);
 
         /* Double-check because of multithreading. */
         if (!(node->status & RE_STATUS_FAST_INIT)) {
-            build_fast_tables_rev(state, node, TRUE);
-            node->status |= RE_STATUS_FAST_INIT;
+            build_fast_tables_rev(state, node, true);
+            safe_set_status(node, RE_STATUS_FAST_INIT);
         }
 
-        release_GIL(state);
+        unlock_pattern(state);
     }
 
     if (try_fast && node->string.bad_character_offset) {
@@ -6720,12 +6935,15 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_ign_rev(RE_State* state, RE_Node*
          * (i.e. not truncated).
          */
         found_pos = fast_string_search_ign_rev(state, node, text_pos, limit);
-        if (found_pos < 0 && state->partial_side == RE_PARTIAL_LEFT)
+        if (found_pos < 0 && state->partial_side == RE_PARTIAL_LEFT) {
+            Py_ssize_t start_pos;
+
             /* We didn't find the string, but it could've been truncated, so
              * try again, starting close to the end.
              */
-            found_pos = simple_string_search_ign_rev(state, node, limit +
-              (Py_ssize_t)(node->value_count - 1), limit, is_partial);
+            start_pos = min_ssize_t(limit + (Py_ssize_t)(node->value_count - 1), text_pos);
+            found_pos = simple_string_search_ign_rev(state, node, start_pos, limit, is_partial);
+        }
     } else
         found_pos = simple_string_search_ign_rev(state, node, text_pos, limit,
           is_partial);
@@ -6735,25 +6953,25 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_ign_rev(RE_State* state, RE_Node*
 
 /* Performs a string search, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) string_search_rev(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, Py_ssize_t limit, BOOL try_fast, BOOL* is_partial) {
+  Py_ssize_t text_pos, Py_ssize_t limit, bool try_fast, bool* is_partial) {
     Py_ssize_t found_pos;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     /* Has the node been initialised for fast searching, if necessary? */
-    if (try_fast && !(node->status & RE_STATUS_FAST_INIT)) {
+    if (try_fast && !(safe_get_status(node) & RE_STATUS_FAST_INIT)) {
         /* Ideally the pattern should immutable and shareable across threads.
          * Internally, however, it isn't. For safety we need to hold the GIL.
          */
-        acquire_GIL(state);
+        lock_pattern(state);
 
         /* Double-check because of multithreading. */
         if (!(node->status & RE_STATUS_FAST_INIT)) {
-            build_fast_tables_rev(state, node, FALSE);
-            node->status |= RE_STATUS_FAST_INIT;
+            build_fast_tables_rev(state, node, false);
+            safe_set_status(node, RE_STATUS_FAST_INIT);
         }
 
-        release_GIL(state);
+        unlock_pattern(state);
     }
 
     if (try_fast && node->string.bad_character_offset) {
@@ -6761,12 +6979,15 @@ Py_LOCAL_INLINE(Py_ssize_t) string_search_rev(RE_State* state, RE_Node* node,
          * (i.e. not truncated).
          */
         found_pos = fast_string_search_rev(state, node, text_pos, limit);
-        if (found_pos < 0 && state->partial_side == RE_PARTIAL_LEFT)
+        if (found_pos < 0 && state->partial_side == RE_PARTIAL_LEFT) {
+            Py_ssize_t start_pos;
+
             /* We didn't find the string, but it could've been truncated, so
              * try again, starting close to the end.
              */
-            found_pos = simple_string_search_rev(state, node, limit +
-              (Py_ssize_t)(node->value_count - 1), limit, is_partial);
+            start_pos = min_ssize_t(limit + (Py_ssize_t)(node->value_count - 1), text_pos);
+            found_pos = simple_string_search_rev(state, node, start_pos, limit, is_partial);
+        }
     } else
         found_pos = simple_string_search_rev(state, node, text_pos, limit,
           is_partial);
@@ -6879,8 +7100,17 @@ Py_LOCAL_INLINE(int) try_match_ANY_U_REV(RE_State* state, RE_Node* node,
 /* Checks whether a position is on a word boundary. */
 Py_LOCAL_INLINE(int) try_match_BOUNDARY(RE_State* state, RE_Node* node,
   Py_ssize_t text_pos) {
-    return bool_as_status(state->encoding->at_boundary(state, text_pos) ==
-      node->match);
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        return bool_as_status(ascii_encoding.at_boundary(state, text_pos) ==
+          node->match);
+    case UNICODE_ENCODING:
+        return bool_as_status(unicode_encoding.at_boundary(state, text_pos) ==
+          node->match);
+    default:
+        return bool_as_status(state->encoding->at_boundary(state, text_pos) ==
+            node->match);
+    }
 }
 
 /* Checks whether there's a character at a position. */
@@ -7718,12 +7948,22 @@ Py_LOCAL_INLINE(int) try_match(RE_State* state, RE_NextNode* next, Py_ssize_t
 
 /* Searches for a word boundary. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_BOUNDARY(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_boundary)(RE_State* state, Py_ssize_t text_pos);
+  node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_boundary)(RE_State* state, Py_ssize_t text_pos);
 
-    at_boundary = state->encoding->at_boundary;
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        at_boundary = ascii_encoding.at_boundary;
+        break;
+    case UNICODE_ENCODING:
+        at_boundary = unicode_encoding.at_boundary;
+        break;
+    default:
+        at_boundary = state->encoding->at_boundary;
+        break;
+    }
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_boundary(state, text_pos) == node->match)
@@ -7738,12 +7978,22 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_BOUNDARY(RE_State* state, RE_Node*
 
 /* Searches for a word boundary, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_BOUNDARY_rev(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_boundary)(RE_State* state, Py_ssize_t text_pos);
+  node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_boundary)(RE_State* state, Py_ssize_t text_pos);
 
-    at_boundary = state->encoding->at_boundary;
+    switch (ENCODING_KIND(node)) {
+    case ASCII_ENCODING:
+        at_boundary = ascii_encoding.at_boundary;
+        break;
+    case UNICODE_ENCODING:
+        at_boundary = unicode_encoding.at_boundary;
+        break;
+    default:
+        at_boundary = state->encoding->at_boundary;
+        break;
+    }
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_boundary(state, text_pos) == node->match)
@@ -7758,12 +8008,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_BOUNDARY_rev(RE_State* state, RE_Node*
 
 /* Searches for a default word boundary. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_BOUNDARY(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_default_boundary)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_default_boundary)(RE_State* state, Py_ssize_t text_pos);
 
     at_default_boundary = state->encoding->at_default_boundary;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_default_boundary(state, text_pos) == node->match)
@@ -7778,12 +8028,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_BOUNDARY(RE_State* state,
 
 /* Searches for a default word boundary, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_BOUNDARY_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_default_boundary)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_default_boundary)(RE_State* state, Py_ssize_t text_pos);
 
     at_default_boundary = state->encoding->at_default_boundary;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_default_boundary(state, text_pos) == node->match)
@@ -7798,12 +8048,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_BOUNDARY_rev(RE_State* state,
 
 /* Searches for the default end of a word. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_END_OF_WORD(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_default_word_end)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_default_word_end)(RE_State* state, Py_ssize_t text_pos);
 
     at_default_word_end = state->encoding->at_default_word_end;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_default_word_end(state, text_pos) == node->match)
@@ -7818,12 +8068,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_END_OF_WORD(RE_State* state,
 
 /* Searches for the default end of a word, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_END_OF_WORD_rev(RE_State*
-  state, RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_default_word_end)(RE_State* state, Py_ssize_t text_pos);
+  state, RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_default_word_end)(RE_State* state, Py_ssize_t text_pos);
 
     at_default_word_end = state->encoding->at_default_word_end;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_default_word_end(state, text_pos) == node->match)
@@ -7838,12 +8088,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_END_OF_WORD_rev(RE_State*
 
 /* Searches for the default start of a word. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_START_OF_WORD(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_default_word_start)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_default_word_start)(RE_State* state, Py_ssize_t text_pos);
 
     at_default_word_start = state->encoding->at_default_word_start;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_default_word_start(state, text_pos) == node->match)
@@ -7858,12 +8108,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_START_OF_WORD(RE_State* state,
 
 /* Searches for the default start of a word, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_START_OF_WORD_rev(RE_State*
-  state, RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_default_word_start)(RE_State* state, Py_ssize_t text_pos);
+  state, RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_default_word_start)(RE_State* state, Py_ssize_t text_pos);
 
     at_default_word_start = state->encoding->at_default_word_start;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_default_word_start(state, text_pos) == node->match)
@@ -7878,8 +8128,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_DEFAULT_START_OF_WORD_rev(RE_State*
 
 /* Searches for the end of line. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_LINE(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     for (;;) {
         if (text_pos >= state->text_end || state->char_at(state->text,
@@ -7895,8 +8145,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_LINE(RE_State* state, RE_Node*
 
 /* Searches for the end of line, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_LINE_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     for (;;) {
         if (text_pos >= state->text_end || state->char_at(state->text,
@@ -7912,8 +8162,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_LINE_rev(RE_State* state,
 
 /* Searches for the end of the string. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_STRING(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if (state->slice_end >= state->text_end)
         return state->text_end;
@@ -7923,8 +8173,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_STRING(RE_State* state,
 
 /* Searches for the end of the string, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_STRING_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if (text_pos >= state->text_end)
         return text_pos;
@@ -7934,8 +8184,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_STRING_rev(RE_State* state,
 
 /* Searches for the end of the string or line. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_STRING_LINE(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if (text_pos <= state->final_newline)
         text_pos = state->final_newline;
@@ -7953,8 +8203,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_STRING_LINE(RE_State* state,
 
 /* Searches for the end of the string or line, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_STRING_LINE_rev(RE_State*
-  state, RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  state, RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if (text_pos >= state->text_end)
         text_pos = state->text_end;
@@ -7974,12 +8224,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_STRING_LINE_rev(RE_State*
 
 /* Searches for the end of a word. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_WORD(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_word_end)(RE_State* state, Py_ssize_t text_pos);
+  node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_word_end)(RE_State* state, Py_ssize_t text_pos);
 
     at_word_end = state->encoding->at_word_end;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_word_end(state, text_pos) == node->match)
@@ -7994,12 +8244,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_WORD(RE_State* state, RE_Node*
 
 /* Searches for the end of a word, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_WORD_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_word_end)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_word_end)(RE_State* state, Py_ssize_t text_pos);
 
     at_word_end = state->encoding->at_word_end;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_word_end(state, text_pos) == node->match)
@@ -8014,12 +8264,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_END_OF_WORD_rev(RE_State* state,
 
 /* Searches for a grapheme boundary. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_GRAPHEME_BOUNDARY(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_grapheme_boundary)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_grapheme_boundary)(RE_State* state, Py_ssize_t text_pos);
 
     at_grapheme_boundary = state->encoding->at_grapheme_boundary;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_grapheme_boundary(state, text_pos) == node->match)
@@ -8034,12 +8284,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_GRAPHEME_BOUNDARY(RE_State* state,
 
 /* Searches for a grapheme boundary, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_GRAPHEME_BOUNDARY_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_grapheme_boundary)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_grapheme_boundary)(RE_State* state, Py_ssize_t text_pos);
 
     at_grapheme_boundary = state->encoding->at_grapheme_boundary;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_grapheme_boundary(state, text_pos) == node->match)
@@ -8054,8 +8304,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_GRAPHEME_BOUNDARY_rev(RE_State* state,
 
 /* Searches for the start of line. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_LINE(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     for (;;) {
         if (text_pos <= state->text_start || state->char_at(state->text, text_pos - 1) == '\n')
@@ -8070,8 +8320,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_LINE(RE_State* state,
 
 /* Searches for the start of line, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_LINE_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     for (;;) {
         if (text_pos <= state->text_start || state->char_at(state->text, text_pos - 1) == '\n')
@@ -8086,8 +8336,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_LINE_rev(RE_State* state,
 
 /* Searches for the start of the string. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_STRING(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if (text_pos <= state->text_start)
         return text_pos;
@@ -8097,8 +8347,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_STRING(RE_State* state,
 
 /* Searches for the start of the string, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_STRING_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if (state->slice_start <= state->text_start)
         return state->text_start;
@@ -8108,12 +8358,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_STRING_rev(RE_State* state,
 
 /* Searches for the start of a word. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_WORD(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_word_start)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_word_start)(RE_State* state, Py_ssize_t text_pos);
 
     at_word_start = state->encoding->at_word_start;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_word_start(state, text_pos) == node->match)
@@ -8128,12 +8378,12 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_WORD(RE_State* state,
 
 /* Searches for the start of a word, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_WORD_rev(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    BOOL (*at_word_start)(RE_State* state, Py_ssize_t text_pos);
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    bool (*at_word_start)(RE_State* state, Py_ssize_t text_pos);
 
     at_word_start = state->encoding->at_word_start;
 
-    *is_partial = FALSE;
+    *is_partial = false;
 
     for (;;) {
         if (at_word_start(state, text_pos) == node->match)
@@ -8148,20 +8398,20 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_START_OF_WORD_rev(RE_State* state,
 
 /* Searches for a string. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_STRING(RE_State* state, RE_Node* node,
-  Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if ((node->status & RE_STATUS_REQUIRED) && text_pos == state->req_pos)
         return text_pos;
 
-    return string_search(state, node, text_pos, state->slice_end, TRUE,
+    return string_search(state, node, text_pos, state->slice_end, true,
       is_partial);
 }
 
 /* Searches for a string, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_STRING_FLD(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, Py_ssize_t* new_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  node, Py_ssize_t text_pos, Py_ssize_t* new_pos, bool* is_partial) {
+    *is_partial = false;
 
     if ((node->status & RE_STATUS_REQUIRED) && text_pos == state->req_pos) {
         *new_pos = state->req_end;
@@ -8174,8 +8424,8 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_STRING_FLD(RE_State* state, RE_Node*
 
 /* Searches for a string, ignoring case, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_STRING_FLD_REV(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, Py_ssize_t* new_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, Py_ssize_t* new_pos, bool* is_partial) {
+    *is_partial = false;
 
     if ((node->status & RE_STATUS_REQUIRED) && text_pos == state->req_pos) {
         *new_pos = state->req_end;
@@ -8188,37 +8438,37 @@ Py_LOCAL_INLINE(Py_ssize_t) search_start_STRING_FLD_REV(RE_State* state,
 
 /* Searches for a string, ignoring case. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_STRING_IGN(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if ((node->status & RE_STATUS_REQUIRED) && text_pos == state->req_pos)
         return text_pos;
 
-    return string_search_ign(state, node, text_pos, state->slice_end, TRUE,
+    return string_search_ign(state, node, text_pos, state->slice_end, true,
       is_partial);
 }
 
 /* Searches for a string, ignoring case, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_STRING_IGN_REV(RE_State* state,
-  RE_Node* node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  RE_Node* node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if ((node->status & RE_STATUS_REQUIRED) && text_pos == state->req_pos)
         return text_pos;
 
     return string_search_ign_rev(state, node, text_pos, state->slice_start,
-      TRUE, is_partial);
+      true, is_partial);
 }
 
 /* Searches for a string, backwards. */
 Py_LOCAL_INLINE(Py_ssize_t) search_start_STRING_REV(RE_State* state, RE_Node*
-  node, Py_ssize_t text_pos, BOOL* is_partial) {
-    *is_partial = FALSE;
+  node, Py_ssize_t text_pos, bool* is_partial) {
+    *is_partial = false;
 
     if ((node->status & RE_STATUS_REQUIRED) && text_pos == state->req_pos)
         return text_pos;
 
-    return string_search_rev(state, node, text_pos, state->slice_start, TRUE,
+    return string_search_rev(state, node, text_pos, state->slice_start, true,
       is_partial);
 }
 
@@ -8236,6 +8486,7 @@ Py_LOCAL_INLINE(int) search_start(RE_State* state, RE_NextNode* next,
 
     test = next->test;
     node = next->node;
+    new_position->node = node;
 
     if (state->reverse) {
         if (start_pos < state->slice_start) {
@@ -8257,7 +8508,7 @@ Py_LOCAL_INLINE(int) search_start(RE_State* state, RE_NextNode* next,
 
     if (test->status & RE_STATUS_FUZZY) {
         /* Don't call 'search_start' again. */
-        state->pattern->do_search_start = FALSE;
+        state->pattern->do_search_start = false;
 
         state->match_pos = start_pos;
         new_position->node = node;
@@ -8306,7 +8557,7 @@ again:
     switch (test->op) {
     case RE_OP_ANY:
         start_pos = match_many_ANY(state, test, start_pos, state->slice_end,
-          FALSE);
+          false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8323,7 +8574,7 @@ again:
         break;
     case RE_OP_ANY_REV:
         start_pos = match_many_ANY_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8337,7 +8588,7 @@ again:
         break;
     case RE_OP_ANY_U:
         start_pos = match_many_ANY_U(state, test, start_pos, state->slice_end,
-          FALSE);
+          false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8351,7 +8602,7 @@ again:
         break;
     case RE_OP_ANY_U_REV:
         start_pos = match_many_ANY_U_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8365,7 +8616,7 @@ again:
         break;
     case RE_OP_BOUNDARY:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_BOUNDARY_rev(state, test, start_pos,
@@ -8385,7 +8636,7 @@ again:
     }
     case RE_OP_CHARACTER:
         start_pos = match_many_CHARACTER(state, test, start_pos,
-          state->slice_end, FALSE);
+          state->slice_end, false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8399,7 +8650,7 @@ again:
         break;
     case RE_OP_CHARACTER_IGN:
         start_pos = match_many_CHARACTER_IGN(state, test, start_pos,
-          state->slice_end, FALSE);
+          state->slice_end, false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8413,7 +8664,7 @@ again:
         break;
     case RE_OP_CHARACTER_IGN_REV:
         start_pos = match_many_CHARACTER_IGN_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8427,7 +8678,7 @@ again:
         break;
     case RE_OP_CHARACTER_REV:
         start_pos = match_many_CHARACTER_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8441,7 +8692,7 @@ again:
         break;
     case RE_OP_DEFAULT_BOUNDARY:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_DEFAULT_BOUNDARY_rev(state, test,
@@ -8461,7 +8712,7 @@ again:
     }
     case RE_OP_DEFAULT_END_OF_WORD:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_DEFAULT_END_OF_WORD_rev(state, test,
@@ -8481,7 +8732,7 @@ again:
     }
     case RE_OP_DEFAULT_START_OF_WORD:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_DEFAULT_START_OF_WORD_rev(state, test,
@@ -8501,7 +8752,7 @@ again:
     }
     case RE_OP_END_OF_LINE:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_END_OF_LINE_rev(state, test, start_pos,
@@ -8521,7 +8772,7 @@ again:
     }
     case RE_OP_END_OF_STRING:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_END_OF_STRING_rev(state, test, start_pos,
@@ -8541,7 +8792,7 @@ again:
     }
     case RE_OP_END_OF_STRING_LINE:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_END_OF_STRING_LINE_rev(state, test,
@@ -8561,7 +8812,7 @@ again:
     }
     case RE_OP_END_OF_WORD:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_END_OF_WORD_rev(state, test, start_pos,
@@ -8581,7 +8832,7 @@ again:
     }
     case RE_OP_GRAPHEME_BOUNDARY:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_GRAPHEME_BOUNDARY_rev(state, test,
@@ -8601,7 +8852,7 @@ again:
     }
     case RE_OP_PROPERTY:
         start_pos = match_many_PROPERTY(state, test, start_pos,
-          state->slice_end, FALSE);
+          state->slice_end, false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8615,7 +8866,7 @@ again:
         break;
     case RE_OP_PROPERTY_IGN:
         start_pos = match_many_PROPERTY_IGN(state, test, start_pos,
-          state->slice_end, FALSE);
+          state->slice_end, false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8629,7 +8880,7 @@ again:
         break;
     case RE_OP_PROPERTY_IGN_REV:
         start_pos = match_many_PROPERTY_IGN_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8643,7 +8894,7 @@ again:
         break;
     case RE_OP_PROPERTY_REV:
         start_pos = match_many_PROPERTY_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8657,7 +8908,7 @@ again:
         break;
     case RE_OP_RANGE:
         start_pos = match_many_RANGE(state, test, start_pos, state->slice_end,
-          FALSE);
+          false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8671,7 +8922,7 @@ again:
         break;
     case RE_OP_RANGE_IGN:
         start_pos = match_many_RANGE_IGN(state, test, start_pos,
-          state->slice_end, FALSE);
+          state->slice_end, false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8685,7 +8936,7 @@ again:
         break;
     case RE_OP_RANGE_IGN_REV:
         start_pos = match_many_RANGE_IGN_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8699,7 +8950,7 @@ again:
         break;
     case RE_OP_RANGE_REV:
         start_pos = match_many_RANGE_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8727,7 +8978,7 @@ again:
     case RE_OP_SET_SYM_DIFF:
     case RE_OP_SET_UNION:
         start_pos = match_many_SET(state, test, start_pos, state->slice_end,
-          FALSE);
+          false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8737,14 +8988,14 @@ again:
         }
 
         if (start_pos >= state->slice_end)
-            return FALSE;
+            return false;
         break;
     case RE_OP_SET_DIFF_IGN:
     case RE_OP_SET_INTER_IGN:
     case RE_OP_SET_SYM_DIFF_IGN:
     case RE_OP_SET_UNION_IGN:
         start_pos = match_many_SET_IGN(state, test, start_pos,
-          state->slice_end, FALSE);
+          state->slice_end, false);
 
         if (start_pos >= state->text_end) {
             if (state->partial_side == RE_PARTIAL_RIGHT) {
@@ -8754,14 +9005,14 @@ again:
         }
 
         if (start_pos >= state->slice_end)
-            return FALSE;
+            return false;
         break;
     case RE_OP_SET_DIFF_IGN_REV:
     case RE_OP_SET_INTER_IGN_REV:
     case RE_OP_SET_SYM_DIFF_IGN_REV:
     case RE_OP_SET_UNION_IGN_REV:
         start_pos = match_many_SET_IGN_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8771,14 +9022,14 @@ again:
         }
 
         if (start_pos <= state->slice_start)
-            return FALSE;
+            return false;
         break;
     case RE_OP_SET_DIFF_REV:
     case RE_OP_SET_INTER_REV:
     case RE_OP_SET_SYM_DIFF_REV:
     case RE_OP_SET_UNION_REV:
         start_pos = match_many_SET_REV(state, test, start_pos,
-          state->slice_start, FALSE);
+          state->slice_start, false);
 
         if (start_pos <= state->text_start) {
             if (state->partial_side == RE_PARTIAL_LEFT) {
@@ -8788,11 +9039,11 @@ again:
         }
 
         if (start_pos <= state->slice_start)
-            return FALSE;
+            return false;
         break;
     case RE_OP_START_OF_LINE:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_START_OF_LINE_rev(state, test, start_pos,
@@ -8812,7 +9063,7 @@ again:
     }
     case RE_OP_START_OF_STRING:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_START_OF_STRING_rev(state, test,
@@ -8832,7 +9083,7 @@ again:
     }
     case RE_OP_START_OF_WORD:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         if (state->reverse)
             start_pos = search_start_START_OF_WORD_rev(state, test, start_pos,
@@ -8852,7 +9103,7 @@ again:
     }
     case RE_OP_STRING:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         start_pos = search_start_STRING(state, test, start_pos, &is_partial);
         if (start_pos < 0)
@@ -8867,7 +9118,7 @@ again:
     case RE_OP_STRING_FLD:
     {
         Py_ssize_t new_pos;
-        BOOL is_partial;
+        bool is_partial;
 
         start_pos = search_start_STRING_FLD(state, test, start_pos, &new_pos,
           &is_partial);
@@ -8886,6 +9137,11 @@ again:
 
                 status = try_match(state, &test->next_1, new_pos,
                   new_position);
+                if (status == RE_ERROR_PARTIAL) {
+                    new_position->node = node;
+                    new_position->text_pos = start_pos;
+                    return status;
+                }
                 if (status < 0)
                     return status;
 
@@ -8920,7 +9176,7 @@ again:
     case RE_OP_STRING_FLD_REV:
     {
         Py_ssize_t new_pos;
-        BOOL is_partial;
+        bool is_partial;
 
         start_pos = search_start_STRING_FLD_REV(state, test, start_pos,
           &new_pos, &is_partial);
@@ -8939,6 +9195,11 @@ again:
 
                 status = try_match(state, &test->next_1, new_pos,
                   new_position);
+                if (status == RE_ERROR_PARTIAL) {
+                    new_position->node = node;
+                    new_position->text_pos = start_pos;
+                    return status;
+                }
                 if (status < 0)
                     return status;
 
@@ -8972,7 +9233,7 @@ again:
     }
     case RE_OP_STRING_IGN:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         start_pos = search_start_STRING_IGN(state, test, start_pos,
           &is_partial);
@@ -8987,7 +9248,7 @@ again:
     }
     case RE_OP_STRING_IGN_REV:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         start_pos = search_start_STRING_IGN_REV(state, test, start_pos,
           &is_partial);
@@ -9002,7 +9263,7 @@ again:
     }
     case RE_OP_STRING_REV:
     {
-        BOOL is_partial;
+        bool is_partial;
 
         start_pos = search_start_STRING_REV(state, test, start_pos,
           &is_partial);
@@ -9017,7 +9278,7 @@ again:
     }
     default:
         /* Don't call 'search_start' again. */
-        state->pattern->do_search_start = FALSE;
+        state->pattern->do_search_start = false;
 
         state->match_pos = start_pos;
         new_position->node = node;
@@ -9029,7 +9290,7 @@ again:
     if (test == node) {
         text_pos = start_pos + test->step;
 
-        if (test->next_1.node) {
+        if (test->next_1.node && state->slice_start <= text_pos && text_pos <= state->slice_end) {
             int status;
 
             status = try_match(state, &test->next_1, text_pos, new_position);
@@ -9068,7 +9329,13 @@ again:
 
                 goto again;
             }
-        }
+        } else {
+            /* We can't look further ahead, so start matching at this node.
+             * 'new_position' must always be set before returning success.
+             */
+            new_position->node = node;
+            new_position->text_pos = start_pos;
+         }
     } else {
         new_position->node = node;
         new_position->text_pos = start_pos;
@@ -9086,7 +9353,7 @@ again:
 }
 
 /* Saves a capture group. */
-Py_LOCAL_INLINE(BOOL) save_capture(RE_State* state, size_t private_index,
+Py_LOCAL_INLINE(bool) save_capture(RE_State* state, size_t private_index,
   size_t public_index, RE_GroupSpan span) {
     RE_GroupData* group;
 
@@ -9107,7 +9374,7 @@ Py_LOCAL_INLINE(BOOL) save_capture(RE_State* state, size_t private_index,
         new_captures = (RE_GroupSpan*)safe_realloc(state, group->captures,
           new_capacity * sizeof(RE_GroupSpan));
         if (!new_captures)
-            return FALSE;
+            return false;
 
         group->captures = new_captures;
         group->capacity = new_capacity;
@@ -9115,7 +9382,7 @@ Py_LOCAL_INLINE(BOOL) save_capture(RE_State* state, size_t private_index,
 
     group->captures[group->count++] = span;
 
-    return TRUE;
+    return true;
 }
 
 /* Unsaves a capture group. */
@@ -9133,7 +9400,7 @@ Py_LOCAL_INLINE(void) unsave_capture(RE_State* state, size_t private_index,
 }
 
 /* Inserts a new span in a guard list. */
-Py_LOCAL_INLINE(BOOL) insert_guard_span(RE_State* state, RE_GuardList*
+Py_LOCAL_INLINE(bool) insert_guard_span(RE_State* state, RE_GuardList*
   guard_list, size_t index) {
     size_t n;
 
@@ -9149,7 +9416,7 @@ Py_LOCAL_INLINE(BOOL) insert_guard_span(RE_State* state, RE_GuardList*
         new_spans = (RE_GuardSpan*)safe_realloc(state, guard_list->spans,
           new_capacity * sizeof(RE_GuardSpan));
         if (!new_spans)
-            return FALSE;
+            return false;
 
         guard_list->capacity = new_capacity;
         guard_list->spans = new_spans;
@@ -9161,7 +9428,7 @@ Py_LOCAL_INLINE(BOOL) insert_guard_span(RE_State* state, RE_GuardList*
           sizeof(RE_GuardSpan));
     ++guard_list->count;
 
-    return TRUE;
+    return true;
 }
 
 /* Deletes a span in a guard list. */
@@ -9177,7 +9444,7 @@ Py_LOCAL_INLINE(void) delete_guard_span(RE_GuardList* guard_list, size_t index)
 }
 
 /* Checks whether a position is guarded against further matching. */
-Py_LOCAL_INLINE(BOOL) is_guarded(RE_GuardList* guard_list, Py_ssize_t text_pos)
+Py_LOCAL_INLINE(bool) is_guarded(RE_GuardList* guard_list, Py_ssize_t text_pos)
   {
     Py_ssize_t below;
     Py_ssize_t above;
@@ -9191,7 +9458,7 @@ Py_LOCAL_INLINE(BOOL) is_guarded(RE_GuardList* guard_list, Py_ssize_t text_pos)
 
     if (count == 0 || text_pos < spans[0].low || text_pos > spans[count -
       1].high)
-        return FALSE;
+        return false;
 
     below = -1;
     above = count;
@@ -9211,12 +9478,12 @@ Py_LOCAL_INLINE(BOOL) is_guarded(RE_GuardList* guard_list, Py_ssize_t text_pos)
             return span->protect;
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Guards a position against further matching. */
-Py_LOCAL_INLINE(BOOL) guard(RE_State* state, RE_GuardList* guard_list,
-  Py_ssize_t text_pos, BOOL protect) {
+Py_LOCAL_INLINE(bool) guard(RE_State* state, RE_GuardList* guard_list,
+  Py_ssize_t text_pos, bool protect) {
     Py_ssize_t below;
     Py_ssize_t above;
     RE_GuardSpan* spans;
@@ -9249,7 +9516,7 @@ Py_LOCAL_INLINE(BOOL) guard(RE_State* state, RE_GuardList* guard_list,
             else if (text_pos > span->high)
                 below = mid;
             else
-                return TRUE;
+                return true;
         }
     }
 
@@ -9272,37 +9539,37 @@ Py_LOCAL_INLINE(BOOL) guard(RE_State* state, RE_GuardList* guard_list,
     } else {
         /* Insert a new span. */
         if (!insert_guard_span(state, guard_list, (size_t)above))
-            return FALSE;
+            return false;
         spans = guard_list->spans;
         spans[above].low = text_pos;
         spans[above].high = text_pos;
         spans[above].protect = protect;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Guards a position against further matching for a repeat. */
-Py_LOCAL_INLINE(BOOL) guard_repeat(RE_State* state, size_t index, Py_ssize_t
-  text_pos, RE_STATUS_T guard_type, BOOL protect) {
+Py_LOCAL_INLINE(bool) guard_repeat(RE_State* state, size_t index, Py_ssize_t
+  text_pos, RE_STATUS_T guard_type, bool protect) {
     RE_GuardList* guard_list;
 
     /* Is a guard active here? */
     if (!(state->pattern->repeat_info[index].status & guard_type))
-        return TRUE;
+        return true;
 
     /* Which guard list? */
     if (guard_type & RE_STATUS_BODY)
-        guard_list = &state->repeats[index].body_guard_list;
+        guard_list = &get_repeat_data(state, index)->body_guard_list;
     else
-        guard_list = &state->repeats[index].tail_guard_list;
+        guard_list = &get_repeat_data(state, index)->tail_guard_list;
 
     return guard(state, guard_list, text_pos, protect);
 }
 
 /* Guards a range of positions against further matching. */
 Py_LOCAL_INLINE(Py_ssize_t) guard_range(RE_State* state, RE_GuardList*
-  guard_list, Py_ssize_t lo_pos, Py_ssize_t hi_pos, BOOL protect) {
+  guard_list, Py_ssize_t lo_pos, Py_ssize_t hi_pos, bool protect) {
     Py_ssize_t below;
     Py_ssize_t above;
     RE_GuardSpan* spans;
@@ -9371,45 +9638,45 @@ Py_LOCAL_INLINE(Py_ssize_t) guard_range(RE_State* state, RE_GuardList*
 }
 
 /* Guards a range of positions against further matching for a repeat. */
-Py_LOCAL_INLINE(BOOL) guard_repeat_range(RE_State* state, size_t index,
-  Py_ssize_t lo_pos, Py_ssize_t hi_pos, RE_STATUS_T guard_type, BOOL protect) {
+Py_LOCAL_INLINE(bool) guard_repeat_range(RE_State* state, size_t index,
+  Py_ssize_t lo_pos, Py_ssize_t hi_pos, RE_STATUS_T guard_type, bool protect) {
     RE_GuardList* guard_list;
 
     /* Is a guard active here? */
     if (!(state->pattern->repeat_info[index].status & guard_type))
-        return TRUE;
+        return true;
 
     /* Which guard list? */
     if (guard_type & RE_STATUS_BODY)
-        guard_list = &state->repeats[index].body_guard_list;
+        guard_list = &get_repeat_data(state, index)->body_guard_list;
     else
-        guard_list = &state->repeats[index].tail_guard_list;
+        guard_list = &get_repeat_data(state, index)->tail_guard_list;
 
     while (lo_pos <= hi_pos) {
         lo_pos = guard_range(state, guard_list, lo_pos, hi_pos, protect);
         if (lo_pos < 0)
-            return FALSE;
+            return false;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a position is guarded against further matching for a repeat.
  */
-Py_LOCAL_INLINE(BOOL) is_repeat_guarded(RE_State* state, size_t index,
+Py_LOCAL_INLINE(bool) is_repeat_guarded(RE_State* state, size_t index,
   Py_ssize_t text_pos, RE_STATUS_T guard_type) {
     RE_GuardList* guard_list;
 
     /* Is a guard active here? */
     if (!(state->pattern->repeat_info[index].status & guard_type) ||
       state->is_fuzzy)
-        return FALSE;
+        return false;
 
     /* Which guard list? */
     if (guard_type == RE_STATUS_BODY)
-        guard_list = &state->repeats[index].body_guard_list;
+        guard_list = &get_repeat_data(state, index)->body_guard_list;
     else
-        guard_list = &state->repeats[index].tail_guard_list;
+        guard_list = &get_repeat_data(state, index)->tail_guard_list;
 
     return is_guarded(guard_list, text_pos);
 }
@@ -9420,7 +9687,7 @@ Py_LOCAL_INLINE(PyObject*) build_unicode_value(void* buffer, Py_ssize_t start,
     Py_ssize_t len;
     int kind;
 
-    buffer = (void*)((RE_UINT8*)buffer + start * buffer_charsize);
+    buffer = (void*)((uint8_t*)buffer + start * buffer_charsize);
     len = end - start;
 
     switch (buffer_charsize) {
@@ -9449,7 +9716,7 @@ Py_LOCAL_INLINE(PyObject*) build_bytes_value(void* buffer, Py_ssize_t start,
     Py_ssize_t i;
     PyObject* result;
 
-    buffer = (void*)((RE_UINT8*)buffer + start * buffer_charsize);
+    buffer = (void*)((uint8_t*)buffer + start * buffer_charsize);
     len = end - start;
 
     if (buffer_charsize == 1)
@@ -9475,7 +9742,7 @@ Py_LOCAL_INLINE(PyObject*) build_bytes_value(void* buffer, Py_ssize_t start,
 
 too_wide:
     re_dealloc(byte_buffer);
-
+    set_error(RE_ERROR_INVALID_BYTESTRING, NULL);
     return NULL;
 }
 
@@ -9497,7 +9764,7 @@ Py_LOCAL_INLINE(size_t) total_cost(size_t* fuzzy_counts, RE_Node* fuzzy_node) {
 }
 
 /* Checks whether any additional fuzzy error is permitted. */
-Py_LOCAL_INLINE(BOOL) any_error_permitted(RE_State* state) {
+Py_LOCAL_INLINE(bool) any_error_permitted(RE_State* state) {
     size_t* fuzzy_counts;
     RE_CODE* values;
     size_t error_count;
@@ -9513,7 +9780,7 @@ Py_LOCAL_INLINE(BOOL) any_error_permitted(RE_State* state) {
 }
 
 /* Checks whether this additional fuzzy error is permitted. */
-Py_LOCAL_INLINE(BOOL) this_error_permitted(RE_State* state, RE_UINT8
+Py_LOCAL_INLINE(bool) this_error_permitted(RE_State* state, uint8_t
   fuzzy_type) {
     size_t* fuzzy_counts;
     RE_CODE* values;
@@ -9532,7 +9799,7 @@ Py_LOCAL_INLINE(BOOL) this_error_permitted(RE_State* state, RE_UINT8
 }
 
 /* Checks whether an insertion is permitted. */
-Py_LOCAL_INLINE(BOOL) insertion_permitted(RE_State* state, RE_Node* fuzzy_node,
+Py_LOCAL_INLINE(bool) insertion_permitted(RE_State* state, RE_Node* fuzzy_node,
   size_t* fuzzy_counts) {
     RE_CODE* values;
     size_t error_count;
@@ -9549,7 +9816,7 @@ Py_LOCAL_INLINE(BOOL) insertion_permitted(RE_State* state, RE_Node* fuzzy_node,
 }
 
 /* Checks whether the errors are within the fuzzy constraints. */
-Py_LOCAL_INLINE(BOOL) fuzzy_within_constraints(size_t* fuzzy_counts, RE_Node*
+Py_LOCAL_INLINE(bool) fuzzy_within_constraints(size_t* fuzzy_counts, RE_Node*
   fuzzy_node, size_t max_errors) {
     RE_CODE* values;
     size_t del_count;
@@ -9564,22 +9831,22 @@ Py_LOCAL_INLINE(BOOL) fuzzy_within_constraints(size_t* fuzzy_counts, RE_Node*
 
     if (del_count < values[RE_FUZZY_VAL_MIN_DEL] || del_count >
       values[RE_FUZZY_VAL_MAX_DEL])
-        return FALSE;
+        return false;
     if (ins_count < values[RE_FUZZY_VAL_MIN_INS] || ins_count >
       values[RE_FUZZY_VAL_MAX_INS])
-        return FALSE;
+        return false;
     if (sub_count < values[RE_FUZZY_VAL_MIN_SUB] || sub_count >
       values[RE_FUZZY_VAL_MAX_SUB])
-        return FALSE;
+        return false;
 
     err_count = del_count + ins_count + sub_count;
 
     if (err_count < values[RE_FUZZY_VAL_MIN_ERR] || err_count >
       values[RE_FUZZY_VAL_MAX_ERR])
-        return FALSE;
+        return false;
 
     if (err_count > max_errors)
-        return FALSE;
+        return false;
 
     return total_cost(fuzzy_counts, fuzzy_node) <=
       values[RE_FUZZY_VAL_MAX_COST];
@@ -9605,7 +9872,7 @@ Py_LOCAL_INLINE(int) check_fuzzy_partial(RE_State* state, Py_ssize_t text_pos)
 }
 
 /* Records a fuzzy change. */
-Py_LOCAL_INLINE(BOOL) record_fuzzy(RE_State* state, RE_UINT8 fuzzy_type,
+Py_LOCAL_INLINE(bool) record_fuzzy(RE_State* state, uint8_t fuzzy_type,
   Py_ssize_t text_pos) {
     RE_FuzzyChangesList* change_list;
     RE_FuzzyChange* change;
@@ -9624,7 +9891,7 @@ Py_LOCAL_INLINE(BOOL) record_fuzzy(RE_State* state, RE_UINT8 fuzzy_type,
         new_items = (RE_FuzzyChange*)safe_realloc(state, change_list->items,
           new_capacity * sizeof(RE_FuzzyChange));
         if (!new_items)
-            return FALSE;
+            return false;
 
         change_list->items = new_items;
         change_list->capacity = new_capacity;
@@ -9634,7 +9901,7 @@ Py_LOCAL_INLINE(BOOL) record_fuzzy(RE_State* state, RE_UINT8 fuzzy_type,
     change->type = fuzzy_type;
     change->pos = text_pos;
 
-    return TRUE;
+    return true;
 }
 
 /* "Unrecords" a change in a fuzzy change. */
@@ -9696,7 +9963,7 @@ Py_LOCAL_INLINE(void) fini_best_changes_list(RE_State* state,
 }
 
 /* Adds a list of fuzzy changes to a list of best fuzzy changes. */
-Py_LOCAL_INLINE(BOOL) add_best_fuzzy_changes(RE_State* state,
+Py_LOCAL_INLINE(bool) add_best_fuzzy_changes(RE_State* state,
   RE_BestChangesList* best_changes_list) {
     size_t size;
     RE_FuzzyChange* items;
@@ -9715,7 +9982,7 @@ Py_LOCAL_INLINE(BOOL) add_best_fuzzy_changes(RE_State* state,
           best_changes_list->lists, new_capacity *
           sizeof(RE_FuzzyChangesList));
         if (!new_lists)
-            return FALSE;
+            return false;
 
         best_changes_list->lists = new_lists;
         best_changes_list->capacity = new_capacity;
@@ -9724,7 +9991,7 @@ Py_LOCAL_INLINE(BOOL) add_best_fuzzy_changes(RE_State* state,
     size = (size_t)state->fuzzy_changes.count * sizeof(RE_FuzzyChange);
     items = (RE_FuzzyChange*)safe_alloc(state, size);
     if (!items)
-        return FALSE;
+        return false;
     Py_MEMCPY(items, state->fuzzy_changes.items, size);
 
     changes = &best_changes_list->lists[best_changes_list->count++];
@@ -9732,11 +9999,11 @@ Py_LOCAL_INLINE(BOOL) add_best_fuzzy_changes(RE_State* state,
     changes->count = state->fuzzy_changes.count;
     changes->items = items;
 
-    return TRUE;
+    return true;
 }
 
 /* Saves a list of fuzzy changes. */
-Py_LOCAL_INLINE(BOOL) save_fuzzy_changes(RE_State* state, RE_FuzzyChangesList*
+Py_LOCAL_INLINE(bool) save_fuzzy_changes(RE_State* state, RE_FuzzyChangesList*
   best_changes_list) {
     if (state->fuzzy_changes.count > best_changes_list->capacity) {
         size_t new_capacity;
@@ -9753,7 +10020,7 @@ Py_LOCAL_INLINE(BOOL) save_fuzzy_changes(RE_State* state, RE_FuzzyChangesList*
         new_items = (RE_FuzzyChange*)safe_realloc(state,
           best_changes_list->items, new_capacity * sizeof(RE_FuzzyChange));
         if (!new_items)
-            return FALSE;
+            return false;
 
         best_changes_list->items = new_items;
         best_changes_list->capacity = new_capacity;
@@ -9763,7 +10030,7 @@ Py_LOCAL_INLINE(BOOL) save_fuzzy_changes(RE_State* state, RE_FuzzyChangesList*
       (size_t)state->fuzzy_changes.count * sizeof(RE_FuzzyChange));
     best_changes_list->count = state->fuzzy_changes.count;
 
-    return TRUE;
+    return true;
 }
 
 /* Restores a list of fuzzy changes. */
@@ -9775,16 +10042,16 @@ Py_LOCAL_INLINE(void) restore_fuzzy_changes(RE_State* state,
 }
 
 /* Does the test of a FUZZY_EXT. */
-Py_LOCAL_INLINE(BOOL) fuzzy_ext_match(RE_State* state, RE_Node* fuzzy_node,
+Py_LOCAL_INLINE(bool) fuzzy_ext_match(RE_State* state, RE_Node* fuzzy_node,
   Py_ssize_t pos) {
     RE_Node* test_node;
 
     if (!fuzzy_node)
-        return TRUE;
+        return true;
 
     test_node = fuzzy_node->nonstring.next_2.node;
     if (!test_node)
-        return TRUE;
+        return true;
 
     switch (test_node->op) {
     case RE_OP_CHARACTER:
@@ -9851,7 +10118,7 @@ Py_LOCAL_INLINE(BOOL) fuzzy_ext_match(RE_State* state, RE_Node* fuzzy_node,
           test_node->match;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Gets the folded character at a certain position. */
@@ -9870,13 +10137,13 @@ Py_LOCAL_INLINE(Py_UCS4) folded_char_at(RE_State* state, Py_ssize_t pos, int
 }
 
 /* Does the test of a FUZZY_EXT for a folded group. */
-Py_LOCAL_INLINE(BOOL) fuzzy_ext_match_group_fld(RE_State* state, RE_Node*
+Py_LOCAL_INLINE(bool) fuzzy_ext_match_group_fld(RE_State* state, RE_Node*
   fuzzy_node, int folded_pos) {
     RE_Node* test_node;
 
     test_node = fuzzy_node->nonstring.next_2.node;
     if (!test_node)
-        return TRUE;
+        return true;
 
     switch (test_node->op) {
     case RE_OP_CHARACTER:
@@ -9949,12 +10216,12 @@ Py_LOCAL_INLINE(BOOL) fuzzy_ext_match_group_fld(RE_State* state, RE_Node*
           test_node->match;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Checks a fuzzy match of an item. */
 Py_LOCAL_INLINE(int) next_fuzzy_match_item(RE_State* state, RE_FuzzyData* data,
-  BOOL is_string, RE_INT8 step) {
+  bool is_string, int8_t step) {
     Py_ssize_t new_pos;
 
     if (!this_error_permitted(state, data->fuzzy_type))
@@ -10022,8 +10289,8 @@ Py_LOCAL_INLINE(int) next_fuzzy_match_item(RE_State* state, RE_FuzzyData* data,
 }
 
 /* Tries a fuzzy match of an item of width 0 or 1. */
-Py_LOCAL_INLINE(int) fuzzy_match_item(RE_State* state, BOOL search, RE_Node**
-  node, RE_INT8 step) {
+Py_LOCAL_INLINE(int) fuzzy_match_item(RE_State* state, bool search, RE_Node**
+  node, int8_t step) {
     size_t* fuzzy_counts;
     RE_FuzzyData data;
     TRACE(("<<fuzzy_match_item>>\n"))
@@ -10057,7 +10324,7 @@ Py_LOCAL_INLINE(int) fuzzy_match_item(RE_State* state, BOOL search, RE_Node**
       data.fuzzy_type++) {
         int status;
 
-        status = next_fuzzy_match_item(state, &data, FALSE, step);
+        status = next_fuzzy_match_item(state, &data, false, step);
         if (status < 0)
             return status;
 
@@ -10099,11 +10366,11 @@ found:
 }
 
 /* Retries a fuzzy match of a item of width 0 or 1. */
-Py_LOCAL_INLINE(int) retry_fuzzy_match_item(RE_State* state, RE_UINT8 op, BOOL
-  search, RE_Node** node, BOOL advance) {
+Py_LOCAL_INLINE(int) retry_fuzzy_match_item(RE_State* state, uint8_t op, bool
+  search, RE_Node** node, bool advance) {
     size_t* fuzzy_counts;
     RE_FuzzyData data;
-    RE_INT8 step;
+    int8_t step;
     RE_Node* curr_node;
     TRACE(("<<retry_fuzzy_match_item>>\n"))
 
@@ -10127,8 +10394,10 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_item(RE_State* state, RE_UINT8 op, BOOL
 
     /* bstack: - */
 
-    if (data.fuzzy_type >= 0)
+    if (data.fuzzy_type >= 0) {
         --fuzzy_counts[data.fuzzy_type];
+        --state->capture_change;
+    }
 
     /* Permit insertion except initially when searching (it's better just to
      * start searching one character later).
@@ -10141,7 +10410,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_item(RE_State* state, RE_UINT8 op, BOOL
       data.fuzzy_type++) {
         int status;
 
-        status = next_fuzzy_match_item(state, &data, FALSE, step);
+        status = next_fuzzy_match_item(state, &data, false, step);
         if (status < 0)
             return status;
 
@@ -10192,7 +10461,7 @@ Py_LOCAL_INLINE(int) fuzzy_insert(RE_State* state, int step, RE_Node* node) {
       state->fuzzy_node, state->fuzzy_counts))
         return RE_ERROR_SUCCESS;
 
-    if (!push_int8(state, &state->bstack, (RE_INT8)step))
+    if (!push_int8(state, &state->bstack, (int8_t)step))
         return RE_ERROR_MEMORY;
     if (!push_ssize(state, &state->bstack, state->text_pos))
         return RE_ERROR_MEMORY;
@@ -10212,7 +10481,7 @@ Py_LOCAL_INLINE(int) fuzzy_insert(RE_State* state, int step, RE_Node* node) {
 Py_LOCAL_INLINE(int) retry_fuzzy_insert(RE_State* state, RE_Node** node) {
     RE_Node* curr_node;
     Py_ssize_t count;
-    RE_INT8 step;
+    int8_t step;
     Py_ssize_t limit;
 
     /* bstack: step text_pos count node */
@@ -10234,6 +10503,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_insert(RE_State* state, RE_Node** node) {
         while (count > 0) {
             unrecord_fuzzy(state);
             --state->fuzzy_counts[RE_FUZZY_INS];
+            --state->capture_change;
             --count;
         }
 
@@ -10268,8 +10538,8 @@ Py_LOCAL_INLINE(int) retry_fuzzy_insert(RE_State* state, RE_Node** node) {
 }
 
 /* Tries a fuzzy match of a string. */
-Py_LOCAL_INLINE(int) fuzzy_match_string(RE_State* state, BOOL search, RE_Node*
-  node, Py_ssize_t* string_pos, RE_INT8 step) {
+Py_LOCAL_INLINE(int) fuzzy_match_string(RE_State* state, bool search, RE_Node*
+  node, Py_ssize_t* string_pos, int8_t step) {
     size_t* fuzzy_counts;
     RE_FuzzyData data;
     TRACE(("<<fuzzy_match_string>>\n"))
@@ -10293,7 +10563,7 @@ Py_LOCAL_INLINE(int) fuzzy_match_string(RE_State* state, BOOL search, RE_Node*
       data.fuzzy_type++) {
         int status;
 
-        status = next_fuzzy_match_item(state, &data, TRUE, data.step);
+        status = next_fuzzy_match_item(state, &data, true, data.step);
         if (status < 0)
             return status;
 
@@ -10336,8 +10606,8 @@ found:
 }
 
 /* Retries a fuzzy match of a string. */
-Py_LOCAL_INLINE(int) retry_fuzzy_match_string(RE_State* state, RE_UINT8 op,
-  BOOL search, RE_Node** node, Py_ssize_t* string_pos) {
+Py_LOCAL_INLINE(int) retry_fuzzy_match_string(RE_State* state, uint8_t op,
+  bool search, RE_Node** node, Py_ssize_t* string_pos) {
     size_t* fuzzy_counts;
     RE_FuzzyData data;
     RE_Node* new_node;
@@ -10363,6 +10633,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_string(RE_State* state, RE_UINT8 op,
     data.new_string_pos = *string_pos;
 
     --fuzzy_counts[data.fuzzy_type];
+    --state->capture_change;
 
     /* Permit insertion except initially when searching (it's better just to
      * start searching one character later).
@@ -10373,7 +10644,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_string(RE_State* state, RE_UINT8 op,
       data.fuzzy_type++) {
         int status;
 
-        status = next_fuzzy_match_item(state, &data, TRUE, data.step);
+        status = next_fuzzy_match_item(state, &data, true, data.step);
         if (status < 0)
             return status;
 
@@ -10441,7 +10712,7 @@ Py_LOCAL_INLINE(int) next_fuzzy_match_string_fld(RE_State* state, RE_FuzzyData*
 
         if (0 <= new_pos && new_pos <= data->folded_len) {
             if (!fuzzy_ext_match(state, state->fuzzy_node,
-              data->new_string_pos))
+              data->new_text_pos))
                 return RE_ERROR_FAILURE;
 
             data->new_folded_pos = new_pos;
@@ -10456,7 +10727,7 @@ Py_LOCAL_INLINE(int) next_fuzzy_match_string_fld(RE_State* state, RE_FuzzyData*
 
         if (0 <= new_pos && new_pos <= data->folded_len) {
             if (!fuzzy_ext_match(state, state->fuzzy_node,
-              data->new_string_pos))
+              data->new_text_pos))
                 return RE_ERROR_FAILURE;
 
             data->new_folded_pos = new_pos;
@@ -10472,9 +10743,9 @@ Py_LOCAL_INLINE(int) next_fuzzy_match_string_fld(RE_State* state, RE_FuzzyData*
 }
 
 /* Tries a fuzzy match of a string, ignoring case. */
-Py_LOCAL_INLINE(int) fuzzy_match_string_fld(RE_State* state, BOOL search,
+Py_LOCAL_INLINE(int) fuzzy_match_string_fld(RE_State* state, bool search,
   RE_Node* node, Py_ssize_t* string_pos, int* folded_pos, int folded_len,
-  RE_INT8 step) {
+  int8_t step) {
     size_t* fuzzy_counts;
     RE_FuzzyData data;
     TRACE(("<<fuzzy_match_string_fld>>\n"))
@@ -10558,8 +10829,8 @@ found:
 }
 
 /* Retries a fuzzy match of a string, ignoring case. */
-Py_LOCAL_INLINE(int) retry_fuzzy_match_string_fld(RE_State* state, RE_UINT8 op,
-  BOOL search, RE_Node** node, Py_ssize_t* string_pos, int* folded_pos) {
+Py_LOCAL_INLINE(int) retry_fuzzy_match_string_fld(RE_State* state, uint8_t op,
+  bool search, RE_Node** node, Py_ssize_t* string_pos, int* folded_pos) {
     size_t* fuzzy_counts;
     RE_FuzzyData data;
     int curr_folded_pos;
@@ -10592,6 +10863,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_string_fld(RE_State* state, RE_UINT8 op,
     data.new_folded_pos = curr_folded_pos;
 
     --fuzzy_counts[data.fuzzy_type];
+    --state->capture_change;
 
     /* Permit insertion except initially when searching (it's better just to
      * start searching one character later).
@@ -10716,9 +10988,9 @@ Py_LOCAL_INLINE(int) next_fuzzy_match_group_fld(RE_State* state, RE_FuzzyData*
 }
 
 /* Tries a fuzzy match of a group reference, ignoring case. */
-Py_LOCAL_INLINE(int) fuzzy_match_group_fld(RE_State* state, BOOL search,
+Py_LOCAL_INLINE(int) fuzzy_match_group_fld(RE_State* state, bool search,
   RE_Node* node, int* folded_pos, int folded_len, Py_ssize_t* group_pos, int*
-  gfolded_pos, int gfolded_len, RE_INT8 step) {
+  gfolded_pos, int gfolded_len, int8_t step) {
     size_t* fuzzy_counts;
     RE_FuzzyData data;
     Py_ssize_t new_group_pos;
@@ -10809,8 +11081,8 @@ found:
 }
 
 /* Retries a fuzzy match of a group reference, ignoring case. */
-Py_LOCAL_INLINE(int) retry_fuzzy_match_group_fld(RE_State* state, RE_UINT8 op,
-  BOOL search, RE_Node** node, int* folded_pos, Py_ssize_t* group_pos, int*
+Py_LOCAL_INLINE(int) retry_fuzzy_match_group_fld(RE_State* state, uint8_t op,
+  bool search, RE_Node** node, int* folded_pos, Py_ssize_t* group_pos, int*
   gfolded_pos) {
     size_t* fuzzy_counts;
     RE_FuzzyData data;
@@ -10852,6 +11124,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_group_fld(RE_State* state, RE_UINT8 op,
     data.new_gfolded_pos = new_gfolded_pos;
 
     --fuzzy_counts[data.fuzzy_type];
+    --state->capture_change;
 
     /* Permit insertion except initially when searching (it's better just to
      * start searching one character later).
@@ -10919,7 +11192,7 @@ found:
 }
 
 /* Locates the required string, if there's one. */
-Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
+Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, bool
   search) {
     PatternObject* pattern;
     Py_ssize_t found_pos;
@@ -10937,7 +11210,7 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
     switch (pattern->req_string->op) {
     case RE_OP_STRING:
     {
-        BOOL is_partial;
+        bool is_partial;
         Py_ssize_t limit;
 
         if (search || pattern->req_offset < 0)
@@ -10952,11 +11225,11 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
         if (state->req_pos < 0 || state->text_pos > state->req_pos)
             /* First time or already passed it. */
             found_pos = string_search(state, pattern->req_string,
-              state->text_pos, limit, TRUE, &is_partial);
+              state->text_pos, limit, true, &is_partial);
         else {
             found_pos = state->req_pos;
             end_pos = state->req_end;
-            is_partial = FALSE;
+            is_partial = false;
         }
 
         if (found_pos < 0)
@@ -10982,7 +11255,7 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
     }
     case RE_OP_STRING_FLD:
     {
-        BOOL is_partial;
+        bool is_partial;
         Py_ssize_t limit;
 
         if (search || pattern->req_offset < 0)
@@ -11001,7 +11274,7 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
         else {
             found_pos = state->req_pos;
             end_pos = state->req_end;
-            is_partial = FALSE;
+            is_partial = false;
         }
 
         if (found_pos < 0)
@@ -11026,7 +11299,7 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
     }
     case RE_OP_STRING_FLD_REV:
     {
-        BOOL is_partial;
+        bool is_partial;
         Py_ssize_t limit;
 
         if (search || pattern->req_offset < 0)
@@ -11045,7 +11318,7 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
         else {
             found_pos = state->req_pos;
             end_pos = state->req_end;
-            is_partial = FALSE;
+            is_partial = false;
         }
 
         if (found_pos < 0)
@@ -11070,7 +11343,7 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
     }
     case RE_OP_STRING_IGN:
     {
-        BOOL is_partial;
+        bool is_partial;
         Py_ssize_t limit;
 
         if (search || pattern->req_offset < 0)
@@ -11085,11 +11358,11 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
         if (state->req_pos < 0 || state->text_pos > state->req_pos)
             /* First time or already passed it. */
             found_pos = string_search_ign(state, pattern->req_string,
-              state->text_pos, limit, TRUE, &is_partial);
+              state->text_pos, limit, true, &is_partial);
         else {
             found_pos = state->req_pos;
             end_pos = state->req_end;
-            is_partial = FALSE;
+            is_partial = false;
         }
 
         if (found_pos < 0)
@@ -11115,7 +11388,7 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
     }
     case RE_OP_STRING_IGN_REV:
     {
-        BOOL is_partial;
+        bool is_partial;
         Py_ssize_t limit;
 
         if (search || pattern->req_offset < 0)
@@ -11130,11 +11403,11 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
         if (state->req_pos < 0 || state->text_pos < state->req_pos)
             /* First time or already passed it. */
             found_pos = string_search_ign_rev(state, pattern->req_string,
-              state->text_pos, limit, TRUE, &is_partial);
+              state->text_pos, limit, true, &is_partial);
         else {
             found_pos = state->req_pos;
             end_pos = state->req_end;
-            is_partial = FALSE;
+            is_partial = false;
         }
 
         if (found_pos < 0)
@@ -11160,7 +11433,7 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
     }
     case RE_OP_STRING_REV:
     {
-        BOOL is_partial;
+        bool is_partial;
         Py_ssize_t limit;
 
         if (search || pattern->req_offset < 0)
@@ -11175,11 +11448,11 @@ Py_LOCAL_INLINE(Py_ssize_t) locate_required_string(RE_State* state, BOOL
         if (state->req_pos < 0 || state->text_pos < state->req_pos)
             /* First time or already passed it. */
             found_pos = string_search_rev(state, pattern->req_string,
-              state->text_pos, limit, TRUE, &is_partial);
+              state->text_pos, limit, true, &is_partial);
         else {
             found_pos = state->req_pos;
             end_pos = state->req_end;
-            is_partial = FALSE;
+            is_partial = false;
         }
 
         if (found_pos < 0)
@@ -11271,26 +11544,26 @@ Py_LOCAL_INLINE(int) match_one(RE_State* state, RE_Node* node, Py_ssize_t
         return try_match_SET_REV(state, node, text_pos);
     }
 
-    return FALSE;
+    return false;
 }
 
 /* Tests whether 2 nodes contains the same values. */
-Py_LOCAL_INLINE(BOOL) same_values(RE_Node* node_1, RE_Node* node_2) {
+Py_LOCAL_INLINE(bool) same_values(RE_Node* node_1, RE_Node* node_2) {
     size_t i;
 
     if (node_1->value_count != node_2->value_count)
-        return FALSE;
+        return false;
 
     for (i = 0; i < node_1->value_count; i++) {
         if (node_1->values[i] != node_2->values[i])
-            return FALSE;
+            return false;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Tests whether 2 nodes are equivalent (both string-like in the same way). */
-Py_LOCAL_INLINE(BOOL) equivalent_nodes(RE_Node* node_1, RE_Node* node_2) {
+Py_LOCAL_INLINE(bool) equivalent_nodes(RE_Node* node_1, RE_Node* node_2) {
     switch (node_1->op) {
     case RE_OP_CHARACTER:
     case RE_OP_STRING:
@@ -11326,31 +11599,44 @@ Py_LOCAL_INLINE(BOOL) equivalent_nodes(RE_Node* node_1, RE_Node* node_2) {
         break;
     }
 
-    return FALSE;
+    return false;
+}
+
+/* Saves the fuzzy counts. */
+Py_LOCAL_INLINE(void) save_fuzzy_counts(RE_State* state, size_t* fuzzy_counts)
+  {
+    Py_MEMCPY(fuzzy_counts, state->fuzzy_counts, sizeof(state->fuzzy_counts));
+}
+
+/* Restores the fuzzy counts. */
+Py_LOCAL_INLINE(void) restore_fuzzy_counts(RE_State* state, size_t*
+  fuzzy_counts) {
+    Py_MEMCPY(state->fuzzy_counts, fuzzy_counts, sizeof(state->fuzzy_counts));
 }
 
 /* Saves the match as the best POSIX match (leftmost longest) found so far. */
-Py_LOCAL_INLINE(BOOL) save_best_match(RE_State* state) {
+Py_LOCAL_INLINE(bool) save_best_match(RE_State* state) {
     size_t group_count;
     size_t g;
 
     state->best_match_pos = state->match_pos;
     state->best_text_pos = state->text_pos;
-    state->found_match = TRUE;
+    state->found_match = true;
 
-    Py_MEMCPY(state->best_fuzzy_counts, state->fuzzy_counts,
-      sizeof(state->fuzzy_counts));
+    save_fuzzy_counts(state, state->best_fuzzy_counts);
+    if (!save_fuzzy_changes(state, &state->best_fuzzy_changes))
+        return false;
 
     group_count = state->pattern->true_group_count;
     if (group_count == 0)
-        return TRUE;
+        return true;
 
     if (!state->best_match_groups) {
         /* Allocate storage for the groups of the best match. */
         state->best_match_groups = (RE_GroupData*)safe_alloc(state, group_count
           * sizeof(RE_GroupData));
         if (!state->best_match_groups)
-            return FALSE;
+            return false;
 
         memset(state->best_match_groups, 0, group_count *
           sizeof(RE_GroupData));
@@ -11366,7 +11652,7 @@ Py_LOCAL_INLINE(BOOL) save_best_match(RE_State* state) {
             best->captures = (RE_GroupSpan*)safe_alloc(state, best->capacity *
               sizeof(RE_GroupSpan));
             if (!best->captures)
-                return FALSE;
+                return false;
         }
     }
 
@@ -11389,7 +11675,7 @@ Py_LOCAL_INLINE(BOOL) save_best_match(RE_State* state) {
             new_captures = (RE_GroupSpan*)safe_realloc(state, best->captures,
               best->capacity * sizeof(RE_GroupSpan));
             if (!new_captures)
-                return FALSE;
+                return false;
             best->captures = new_captures;
         }
 
@@ -11398,7 +11684,7 @@ Py_LOCAL_INLINE(BOOL) save_best_match(RE_State* state) {
           sizeof(RE_GroupSpan));
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Restores the best match for a POSIX match (leftmost longest). */
@@ -11412,8 +11698,9 @@ Py_LOCAL_INLINE(void) restore_best_match(RE_State* state) {
     state->match_pos = state->best_match_pos;
     state->text_pos = state->best_text_pos;
 
-    Py_MEMCPY(state->fuzzy_counts, state->best_fuzzy_counts,
-      sizeof(state->fuzzy_counts));
+    restore_fuzzy_counts(state, state->best_fuzzy_counts);
+    restore_fuzzy_changes(state, &state->best_fuzzy_changes);
+    state->total_errors = total_errors(state->fuzzy_counts);
 
     group_count = state->pattern->true_group_count;
     if (group_count == 0)
@@ -11439,7 +11726,7 @@ Py_LOCAL_INLINE(void) restore_best_match(RE_State* state) {
 /* Checks whether the new match is better than the current match for a POSIX
  * match (leftmost longest) and saves it if it is.
  */
-Py_LOCAL_INLINE(BOOL) check_posix_match(RE_State* state) {
+Py_LOCAL_INLINE(bool) check_posix_match(RE_State* state) {
     Py_ssize_t best_length;
     Py_ssize_t new_length;
 
@@ -11461,7 +11748,7 @@ Py_LOCAL_INLINE(BOOL) check_posix_match(RE_State* state) {
         /* It's a longer match. */
         return save_best_match(state);
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether the current position is at the end of the text. */
@@ -11471,19 +11758,19 @@ Py_LOCAL_INLINE(int) at_end(RE_State* state) {
 }
 
 /* Checks whether 2 spans match. */
-Py_LOCAL_INLINE(BOOL) same_span(RE_GroupSpan span_1, RE_GroupSpan span_2) {
+Py_LOCAL_INLINE(bool) same_span(RE_GroupSpan span_1, RE_GroupSpan span_2) {
     return span_1.start == span_2.start && span_1.end == span_2.end;
 }
 
 /* Checks whether a span matches that of a group. */
-Py_LOCAL_INLINE(BOOL) same_span_as_group(RE_GroupData* group, RE_GroupSpan
+Py_LOCAL_INLINE(bool) same_span_as_group(RE_GroupData* group, RE_GroupSpan
   span) {
     return group->current >= 0 && same_span(group->captures[group->current],
       span);
 }
 
 /* Checks whether 2 groups have the same spam. */
-Py_LOCAL_INLINE(BOOL) same_span_of_group(RE_GroupData* group_1, RE_GroupData*
+Py_LOCAL_INLINE(bool) same_span_of_group(RE_GroupData* group_1, RE_GroupData*
   group_2) {
     return (group_1->current >= 0 && group_2->current >= 0 &&
       same_span(group_1->captures[group_1->current],
@@ -11492,7 +11779,7 @@ Py_LOCAL_INLINE(BOOL) same_span_of_group(RE_GroupData* group_1, RE_GroupData*
 }
 
 /* Checks whether a string matches or at least partially if it's at the end. */
-Py_LOCAL_INLINE(BOOL) partial_string_match(RE_State* state, RE_Node* node,
+Py_LOCAL_INLINE(bool) partial_string_match(RE_State* state, RE_Node* node,
   Py_ssize_t text_pos) {
     Py_ssize_t length;
     RE_CODE* values;
@@ -11506,21 +11793,21 @@ Py_LOCAL_INLINE(BOOL) partial_string_match(RE_State* state, RE_Node* node,
 
     while (ofs < length) {
         if (text_pos + ofs >= state->slice_end)
-            return TRUE;
+            return true;
 
         if (char_at(state->text, text_pos + ofs) != values[ofs])
-            return FALSE;
+            return false;
 
         ++ofs;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a string matches or at least partially if it's at the end,
  * ignoring case.
  */
-Py_LOCAL_INLINE(BOOL) partial_string_match_ign(RE_State* state, RE_Node* node,
+Py_LOCAL_INLINE(bool) partial_string_match_ign(RE_State* state, RE_Node* node,
   Py_ssize_t text_pos) {
     Py_ssize_t length;
     RE_CODE* values;
@@ -11538,20 +11825,20 @@ Py_LOCAL_INLINE(BOOL) partial_string_match_ign(RE_State* state, RE_Node* node,
 
     while (ofs < length) {
         if (text_pos + ofs >= state->slice_end)
-            return TRUE;
+            return true;
 
         if (!same_char_ign(encoding, locale_info, char_at(state->text, text_pos
           + ofs), values[ofs]))
-            return FALSE;
+            return false;
 
         ++ofs;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Performs a depth-first match or search from the context. */
-Py_LOCAL_INLINE(int) basic_match(RE_State* state, BOOL search) {
+Py_LOCAL_INLINE(int) basic_match(RE_State* state, bool search) {
     RE_EncodingTable* encoding;
     RE_LocaleInfo* locale_info;
     PatternObject* pattern;
@@ -11560,7 +11847,7 @@ Py_LOCAL_INLINE(int) basic_match(RE_State* state, BOOL search) {
     Py_UCS4 (*char_at)(void* text, Py_ssize_t pos);
     Py_ssize_t pattern_step; /* The overall step of the pattern (forwards or backwards). */
     Py_ssize_t string_pos;
-    BOOL do_search_start;
+    bool do_search_start;
     Py_ssize_t found_pos;
     int status;
     RE_Node* node;
@@ -11586,7 +11873,7 @@ Py_LOCAL_INLINE(int) basic_match(RE_State* state, BOOL search) {
                 return RE_ERROR_FAILURE;
 
             /* Don't bother to search further because it's anchored. */
-            search = FALSE;
+            search = false;
         }
         break;
     case RE_OP_START_OF_STRING:
@@ -11596,7 +11883,7 @@ Py_LOCAL_INLINE(int) basic_match(RE_State* state, BOOL search) {
                 return RE_ERROR_FAILURE;
 
             /* Don't bother to search further because it's anchored. */
-            search = FALSE;
+            search = false;
         }
         break;
     }
@@ -11609,7 +11896,7 @@ Py_LOCAL_INLINE(int) basic_match(RE_State* state, BOOL search) {
 
     if (do_search_start && pattern->req_string &&
       equivalent_nodes(start_pair.test, pattern->req_string))
-        do_search_start = FALSE;
+        do_search_start = false;
 
 start_match:
     if (state->iterations == 0 && safe_check_cancel(state))
@@ -11715,7 +12002,7 @@ next_match_2:
                 /* Must the match advance past its start? */
                 if (state->text_pos != state->search_anchor ||
                   !state->must_advance) {
-                    BOOL success;
+                    bool success;
 
                     if (state->match_all) {
                         /* We want to match all of the slice. */
@@ -11724,7 +12011,7 @@ next_match_2:
                         else
                             success = state->text_pos == state->slice_end;
                     } else
-                        success = TRUE;
+                        success = true;
 
                     if (success)
                         return RE_ERROR_SUCCESS;
@@ -12366,11 +12653,11 @@ advance:
         {
             RE_CODE index;
             RE_RepeatData* rp_data;
-            BOOL changed;
-            BOOL try_body;
+            bool changed;
+            bool try_body;
             int body_status;
             RE_Position next_body_position;
-            BOOL try_tail;
+            bool try_tail;
             int tail_status;
             RE_Position next_tail_position;
             RE_BodyEndStateData data_be;
@@ -12378,11 +12665,11 @@ advance:
 
             /* Repeat indexes are 0-based. */
             index = node->values[0];
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* The body has matched successfully at this position. */
             if (!guard_repeat(state, index, rp_data->start, RE_STATUS_BODY,
-              FALSE))
+              false))
                 return RE_ERROR_MEMORY;
 
             ++rp_data->count;
@@ -12420,7 +12707,7 @@ advance:
                 }
 
                 if (body_status == RE_ERROR_FAILURE)
-                    try_body = FALSE;
+                    try_body = false;
             } else
                 body_status = RE_ERROR_FAILURE;
 
@@ -12434,7 +12721,7 @@ advance:
                     return tail_status;
 
                 if (tail_status == RE_ERROR_FAILURE)
-                    try_tail = FALSE;
+                    try_tail = false;
             } else
                 tail_status = RE_ERROR_FAILURE;
 
@@ -12528,7 +12815,7 @@ advance:
             RE_CODE private_index;
             RE_CODE public_index;
             RE_GroupData* group;
-            BOOL capture;
+            bool capture;
             TRACE(("%s %d\n", re_op_text[node->op], node->values[1]))
 
             /* Capture group indexes are 1-based (excluding group 0, which is
@@ -12537,7 +12824,7 @@ advance:
             private_index = node->values[0];
             public_index = node->values[1];
             group = &state->groups[private_index - 1];
-            capture = (BOOL)node->values[2];
+            capture = (bool)node->values[2];
 
             if (capture) {
                 RE_GroupSpan span;
@@ -12601,11 +12888,11 @@ advance:
         {
             RE_CODE index;
             RE_RepeatData* rp_data;
-            BOOL changed;
-            BOOL try_body;
+            bool changed;
+            bool try_body;
             int body_status;
             RE_Position next_body_position;
-            BOOL try_tail;
+            bool try_tail;
             int tail_status;
             RE_Position next_tail_position;
             RE_BodyEndStateData data_be;
@@ -12613,11 +12900,11 @@ advance:
 
             /* Repeat indexes are 0-based. */
             index = node->values[0];
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* The body has matched successfully at this position. */
             if (!guard_repeat(state, index, rp_data->start, RE_STATUS_BODY,
-              FALSE))
+              false))
                 return RE_ERROR_MEMORY;
 
             ++rp_data->count;
@@ -12650,7 +12937,7 @@ advance:
                     return body_status;
 
                 if (body_status == RE_ERROR_FAILURE)
-                    try_body = FALSE;
+                    try_body = false;
             } else
                 body_status = RE_ERROR_FAILURE;
 
@@ -12664,7 +12951,7 @@ advance:
                     return tail_status;
 
                 if (tail_status == RE_ERROR_FAILURE)
-                    try_tail = FALSE;
+                    try_tail = false;
             } else
                 tail_status = RE_ERROR_FAILURE;
 
@@ -12824,7 +13111,7 @@ advance:
                 /* Go to the 'true' branch. */
                 node = node->next_1.node;
             } else {
-                BOOL has_groups;
+                bool has_groups;
 
                 /* It's a negative lookaround that's succeeded. */
                 if (!pop_size(state, &state->bstack, &state->capture_change))
@@ -13017,10 +13304,10 @@ advance:
         {
             RE_CODE index;
             RE_RepeatData* rp_data;
-            BOOL try_body;
+            bool try_body;
             int body_status;
             RE_Position next_body_position;
-            BOOL try_tail;
+            bool try_tail;
             int tail_status;
             RE_Position next_tail_position;
             RE_RepeatStateData data_r;
@@ -13028,7 +13315,7 @@ advance:
 
             /* Repeat indexes are 0-based. */
             index = node->values[0];
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* We might need to backtrack into the head, so save the current
              * repeat.
@@ -13068,7 +13355,7 @@ advance:
                     return body_status;
 
                 if (body_status == RE_ERROR_FAILURE)
-                    try_body = FALSE;
+                    try_body = false;
             } else
                 body_status = RE_ERROR_FAILURE;
 
@@ -13080,7 +13367,7 @@ advance:
                     return tail_status;
 
                 if (tail_status == RE_ERROR_FAILURE)
-                    try_tail = FALSE;
+                    try_tail = false;
             } else
                 tail_status = RE_ERROR_FAILURE;
 
@@ -13155,13 +13442,13 @@ advance:
             RE_CODE index;
             RE_RepeatData* rp_data;
             size_t count;
-            BOOL is_partial;
-            BOOL match;
+            bool is_partial;
+            bool match;
             TRACE(("%s %d\n", re_op_text[node->op], node->values[0]))
 
             /* Repeat indexes are 0-based. */
             index = node->values[0];
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             if (is_repeat_guarded(state, index, state->text_pos,
               RE_STATUS_BODY))
@@ -13177,7 +13464,7 @@ advance:
             }
 
             /* Unmatch until it's not guarded. */
-            match = FALSE;
+            match = false;
             for (;;) {
                 if (count < node->values[1])
                     /* The number of repeats is below the minimum. */
@@ -13186,7 +13473,7 @@ advance:
                 if (!is_repeat_guarded(state, index, state->text_pos +
                   (Py_ssize_t)count * node->step, RE_STATUS_TAIL)) {
                     /* It's not guarded at this position. */
-                    match = TRUE;
+                    match = true;
                     break;
                 }
 
@@ -13199,7 +13486,7 @@ advance:
             if (!match) {
                 /* The repeat has failed to match at this position. */
                 if (!guard_repeat(state, index, state->text_pos,
-                  RE_STATUS_BODY, TRUE))
+                  RE_STATUS_BODY, true))
                     return RE_ERROR_MEMORY;
                 goto backtrack;
             }
@@ -13261,18 +13548,22 @@ advance:
             /* Clear the repeat guards for the group call. They'll be restored
              * on return.
              */
-            for (r = 0; r < state->pattern->repeat_count; r++) {
+            for (r = 0; r < state->active_repeat_count; r++) {
                 RE_RepeatData* repeat;
 
-                repeat = &state->repeats[r];
+                repeat = &state->repeats[state->active_repeat_indexes[r]];
                 repeat->body_guard_list.count = 0;
                 repeat->body_guard_list.last_text_pos = -1;
                 repeat->tail_guard_list.count = 0;
                 repeat->tail_guard_list.last_text_pos = -1;
             }
 
-            /* Call a group, skipping its CALL_REF node. */
-            node = pattern->call_ref_info[index].node->next_1.node;
+            /* Call a group, skipping its CALL_REF node. Be aware that we might be calling the entire pattern. */
+            if (pattern->call_ref_info[index].node) {
+                node = pattern->call_ref_info[index].node->next_1.node;
+            } else {
+                node = pattern->start_node;
+            }
             break;
         }
         case RE_OP_GROUP_EXISTS: /* Capture group exists. */
@@ -13394,10 +13685,10 @@ advance:
         {
             RE_CODE index;
             RE_RepeatData* rp_data;
-            BOOL try_body;
+            bool try_body;
             int body_status;
             RE_Position next_body_position;
-            BOOL try_tail;
+            bool try_tail;
             int tail_status;
             RE_Position next_tail_position;
             RE_RepeatStateData data_r;
@@ -13405,7 +13696,7 @@ advance:
 
             /* Repeat indexes are 0-based. */
             index = node->values[0];
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* We might need to backtrack into the head, so save the current
              * repeat.
@@ -13444,7 +13735,7 @@ advance:
                     return body_status;
 
                 if (body_status == RE_ERROR_FAILURE)
-                    try_body = FALSE;
+                    try_body = false;
             } else
                 body_status = RE_ERROR_FAILURE;
 
@@ -13456,7 +13747,7 @@ advance:
                     return tail_status;
 
                 if (tail_status == RE_ERROR_FAILURE)
-                    try_tail = FALSE;
+                    try_tail = false;
             } else
                 tail_status = RE_ERROR_FAILURE;
 
@@ -13531,12 +13822,12 @@ advance:
             RE_CODE index;
             RE_RepeatData* rp_data;
             size_t count;
-            BOOL is_partial;
+            bool is_partial;
             TRACE(("%s %d\n", re_op_text[node->op], node->values[0]))
 
             /* Repeat indexes are 0-based. */
             index = node->values[0];
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             if (is_repeat_guarded(state, index, state->text_pos,
               RE_STATUS_BODY))
@@ -13555,7 +13846,7 @@ advance:
             if (count < node->values[1]) {
                 /* The repeat has failed to match at this position. */
                 if (!guard_repeat(state, index, state->text_pos,
-                  RE_STATUS_BODY, TRUE))
+                  RE_STATUS_BODY, true))
                     return RE_ERROR_MEMORY;
                 goto backtrack;
             }
@@ -13580,7 +13871,7 @@ advance:
                 /* bstack: count start node index LAZY_REPEAT_ONE */
 
                 /* Get the offset to the repeat values in the context. */
-                rp_data = &state->repeats[index];
+                rp_data = get_repeat_data(state, index);
 
                 rp_data->start = state->text_pos;
                 rp_data->count = count;
@@ -13594,7 +13885,7 @@ advance:
         case RE_OP_LOOKAROUND: /* Start of a lookaround subpattern. */
         {
             RE_LookaroundStateData data_l;
-            BOOL has_groups;
+            bool has_groups;
             TRACE(("%s %d\n", re_op_text[node->op], node->match))
 
             data_l.node = node;
@@ -14407,7 +14698,7 @@ advance:
             RE_CODE private_index;
             RE_CODE public_index;
             RE_GroupData* group;
-            BOOL capture;
+            bool capture;
             TRACE(("%s %d\n", re_op_text[node->op], node->values[1]))
 
             /* Capture group indexes are 1-based (excluding group 0, which is
@@ -14416,7 +14707,7 @@ advance:
             private_index = node->values[0];
             public_index = node->values[1];
             group = &state->groups[private_index - 1];
-            capture = (BOOL)node->values[2];
+            capture = (bool)node->values[2];
 
             if (capture) {
                 RE_GroupSpan span;
@@ -15030,7 +15321,7 @@ advance:
 
 backtrack:
     for (;;) {
-        RE_UINT8 op;
+        uint8_t op;
         TRACE(("BACKTRACK "))
 
         /* Should we abort the matching? */
@@ -15079,7 +15370,7 @@ backtrack:
         case RE_OP_SET_UNION_REV: /* Set union, backwards. */
             TRACE(("%s\n", re_op_text[op]))
 
-            status = retry_fuzzy_match_item(state, op, search, &node, TRUE);
+            status = retry_fuzzy_match_item(state, op, search, &node, true);
             if (status < 0)
                 return status;
 
@@ -15137,7 +15428,7 @@ backtrack:
             TRACE(("%s %u\n", re_op_text[op], (unsigned int)index))
 
             /* We're backtracking into the body. */
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* Restore the repeat info. */
             rp_data->count = count;
@@ -15159,7 +15450,7 @@ backtrack:
             TRACE(("%s %u\n", re_op_text[op], (unsigned int)index))
 
             /* The body may have failed to match at this position. */
-            if (!guard_repeat(state, index, text_pos, RE_STATUS_BODY, TRUE))
+            if (!guard_repeat(state, index, text_pos, RE_STATUS_BODY, true))
                 return RE_ERROR_MEMORY;
             break;
         }
@@ -15174,13 +15465,14 @@ backtrack:
         case RE_OP_END_OF_STRING_LINE_U: /* At the end of string or final newline. */
         case RE_OP_END_OF_WORD: /* At the end of a word. */
         case RE_OP_GRAPHEME_BOUNDARY: /* On a grapheme boundary. */
+        case RE_OP_SEARCH_ANCHOR: /* At the start of the search. */
         case RE_OP_START_OF_LINE: /* At the start of a line. */
         case RE_OP_START_OF_LINE_U: /* At the start of a line. */
         case RE_OP_START_OF_STRING: /* At the start of the string. */
         case RE_OP_START_OF_WORD: /* At the start of a word. */
             TRACE(("%s\n", re_op_text[op]))
 
-            status = retry_fuzzy_match_item(state, op, search, &node, FALSE);
+            status = retry_fuzzy_match_item(state, op, search, &node, false);
             if (status < 0)
                 return status;
 
@@ -15353,7 +15645,7 @@ backtrack:
               total_errors(state->fuzzy_counts) + total_errors(inner_counts) <
               state->max_errors && fuzzy_ext_match(state, inner_node,
               state->text_pos)) {
-                RE_INT8 step;
+                int8_t step;
                 Py_ssize_t limit;
 
                 /* Try another insertion. */
@@ -15431,7 +15723,7 @@ backtrack:
         }
         case RE_OP_END_GROUP: /* End of a capture group. */
         {
-            BOOL capture;
+            bool capture;
             TRACE(("%s\n", re_op_text[op]))
 
             /* If capturing:
@@ -15485,7 +15777,7 @@ backtrack:
         }
         case RE_OP_END_LOOKAROUND: /* End of a lookaround subpattern. */
         {
-            BOOL has_groups;
+            bool has_groups;
             TRACE(("%s\n", re_op_text[op]))
 
             /* sstack: -
@@ -15544,7 +15836,7 @@ backtrack:
             case RE_OP_LAZY_REPEAT_ONE:
             {
                 size_t count;
-                BOOL is_partial;
+                bool is_partial;
 
                 /* How many characters did the repeat actually match? */
                 count = count_one(state, start_node->nonstring.next_2.node,
@@ -15636,10 +15928,10 @@ backtrack:
             count = data_r.count;
 
             /* The repeat failed to match. */
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* The body may have failed to match at this position. */
-            if (!guard_repeat(state, index, text_pos, RE_STATUS_BODY, TRUE))
+            if (!guard_repeat(state, index, text_pos, RE_STATUS_BODY, true))
                 return RE_ERROR_MEMORY;
 
             /* Restore the previous repeat. */
@@ -15660,8 +15952,8 @@ backtrack:
             Py_ssize_t pos;
             Py_ssize_t limit;
             RE_Node* test;
-            BOOL match;
-            BOOL m;
+            bool match;
+            bool m;
             TRACE(("%s\n", re_op_text[op]))
 
             /* bstack: count start node index */
@@ -15675,7 +15967,7 @@ backtrack:
             start = data_ro.start;
             saved_count = data_ro.count;
 
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* Unmatch one character at a time until the tail could match or we
              * have reached the minimum.
@@ -15688,16 +15980,22 @@ backtrack:
             limit = state->text_pos + (Py_ssize_t)node->values[1] * step;
 
             /* The tail failed to match at this position. */
-            if (!guard_repeat(state, index, pos, RE_STATUS_TAIL, TRUE))
+            if (!guard_repeat(state, index, pos, RE_STATUS_TAIL, true))
                 return RE_ERROR_MEMORY;
 
             /* A (*SKIP) might have changed the size of the slice. */
             if (step > 0) {
                 if (limit < state->slice_start)
                     limit = state->slice_start;
+
+                if (pos < limit)
+                    limit = pos;
             } else {
                 if (limit > state->slice_end)
                     limit = state->slice_end;
+
+                if (pos > limit)
+                    limit = pos;
             }
 
             if (pos == limit) {
@@ -15712,7 +16010,7 @@ backtrack:
             m = test->match;
             index = node->values[0];
 
-            match = FALSE;
+            match = false;
 
             if (test->status & RE_STATUS_FUZZY) {
                 for (;;) {
@@ -15727,7 +16025,7 @@ backtrack:
 
                     if (status != RE_ERROR_FAILURE && !is_repeat_guarded(state,
                       index, pos, RE_STATUS_TAIL)) {
-                        match = TRUE;
+                        match = true;
                         break;
                     }
 
@@ -15752,7 +16050,7 @@ backtrack:
                         if (same_char(char_at(state->text, pos), ch) == m &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -15774,7 +16072,7 @@ backtrack:
                           char_at(state->text, pos), ch) == m &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -15796,7 +16094,7 @@ backtrack:
                           char_at(state->text, pos - 1), ch) == m &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -15817,7 +16115,7 @@ backtrack:
                         if (same_char(char_at(state->text, pos - 1), ch) == m
                           && !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -15853,13 +16151,13 @@ backtrack:
 
                     for (;;) {
                         Py_ssize_t found;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos < limit)
                             break;
 
                         found = string_search_rev(state, test, pos + length,
-                          limit, FALSE, &is_partial);
+                          limit, false, &is_partial);
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
 
@@ -15870,7 +16168,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -15893,33 +16191,43 @@ backtrack:
                         folded_length += full_case_fold(locale_info,
                           test->values[i], folded);
 
-                    /* The tail is a string. We don't want to go off the end of
-                     * the slice.
-                     */
-                    pos = min_ssize_t(pos - 1, state->slice_end -
-                      folded_length);
+                    --pos;
 
                     for (;;) {
                         Py_ssize_t found;
                         Py_ssize_t new_pos;
-                        BOOL is_partial;
+                        Py_ssize_t end;
+                        bool is_partial;
 
                         if (pos < limit)
                             break;
 
-                        found = string_search_fld_rev(state, test, pos +
-                          folded_length, limit, &new_pos, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
+                        /* The matched text can be shorter than the folded
+                         * string (e.g. "\xDF" matches "ss"), so a match that
+                         * ends at pos + folded_length might start after pos.
+                         * The match starts at new_pos, not at found -
+                         * folded_length.
+                         */
+                        end = min_ssize_t(pos + folded_length,
+                          state->slice_end);
+
+                        do {
+                            found = string_search_fld_rev(state, test, end,
+                              limit, &new_pos, &is_partial);
+                            if (is_partial)
+                                return RE_ERROR_PARTIAL;
+
+                            end = found - 1;
+                        } while (found >= 0 && new_pos > pos);
 
                         if (found < 0)
                             break;
 
-                        pos = found - folded_length;
+                        pos = new_pos;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -15942,33 +16250,43 @@ backtrack:
                         folded_length += full_case_fold(locale_info,
                           test->values[i], folded);
 
-                    /* The tail is a string. We don't want to go off the end of
-                     * the slice.
-                     */
-                    pos = max_ssize_t(pos + 1, state->slice_start +
-                      folded_length);
+                    ++pos;
 
                     for (;;) {
                         Py_ssize_t found;
                         Py_ssize_t new_pos;
-                        BOOL is_partial;
+                        Py_ssize_t start;
+                        bool is_partial;
 
                         if (pos > limit)
                             break;
 
-                        found = string_search_fld(state, test, pos -
-                          folded_length, limit, &new_pos, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
+                        /* The matched text can be shorter than the folded
+                         * string (e.g. "\xDF" matches "ss"), so a match that
+                         * starts at pos - folded_length might end before pos.
+                         * The match ends at new_pos, not at found +
+                         * folded_length.
+                         */
+                        start = max_ssize_t(pos - folded_length,
+                          state->slice_start);
+
+                        do {
+                            found = string_search_fld(state, test, start,
+                              limit, &new_pos, &is_partial);
+                            if (is_partial)
+                                return RE_ERROR_PARTIAL;
+
+                            start = found + 1;
+                        } while (found >= 0 && new_pos < pos);
 
                         if (found < 0)
                             break;
 
-                        pos = found + folded_length;
+                        pos = new_pos;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -16003,13 +16321,13 @@ backtrack:
 
                     for (;;) {
                         Py_ssize_t found;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos < limit)
                             break;
 
                         found = string_search_ign_rev(state, test, pos +
-                          length, limit, FALSE, &is_partial);
+                          length, limit, false, &is_partial);
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
 
@@ -16020,7 +16338,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -16041,13 +16359,13 @@ backtrack:
 
                     for (;;) {
                         Py_ssize_t found;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos > limit)
                             break;
 
                         found = string_search_ign(state, test, pos - length,
-                          limit, FALSE, &is_partial);
+                          limit, false, &is_partial);
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
 
@@ -16058,7 +16376,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -16079,13 +16397,13 @@ backtrack:
 
                     for (;;) {
                         Py_ssize_t found;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos > limit)
                             break;
 
                         found = string_search(state, test, pos - length, limit,
-                          FALSE, &is_partial);
+                          false, &is_partial);
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
 
@@ -16096,7 +16414,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -16118,7 +16436,7 @@ backtrack:
                         if (status == RE_ERROR_SUCCESS &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -16173,11 +16491,11 @@ backtrack:
                 /* Don't try this repeated match again. */
                 if (step > 0) {
                     if (!guard_repeat_range(state, index, limit, pos,
-                      RE_STATUS_BODY, TRUE))
+                      RE_STATUS_BODY, true))
                         return RE_ERROR_MEMORY;
                 } else if (step < 0) {
                     if (!guard_repeat_range(state, index, pos, limit,
-                      RE_STATUS_BODY, TRUE))
+                      RE_STATUS_BODY, true))
                         return RE_ERROR_MEMORY;
                 }
 
@@ -16293,9 +16611,9 @@ backtrack:
             Py_ssize_t limit;
             RE_Node* repeated;
             RE_Node* test;
-            BOOL match;
+            bool match;
             Py_ssize_t skip_pos;
-            BOOL m;
+            bool m;
             TRACE(("%s\n", re_op_text[op]))
 
             /* bstack: count start node index */
@@ -16309,7 +16627,7 @@ backtrack:
             start = data.start;
             saved_count = data.count;
 
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* Match one character at a time until the tail could match or we
              * have reached the maximum.
@@ -16331,7 +16649,7 @@ backtrack:
             m = test->match;
             index = node->values[0];
 
-            match = FALSE;
+            match = false;
             skip_pos = -1;
             if (test->status & RE_STATUS_FUZZY) {
                 for (;;) {
@@ -16353,7 +16671,7 @@ backtrack:
 
                     if (status == RE_ERROR_SUCCESS && !is_repeat_guarded(state,
                       index, pos, RE_STATUS_TAIL)) {
-                        match = TRUE;
+                        match = true;
                         break;
                     }
 
@@ -16397,7 +16715,7 @@ backtrack:
                         if (same_char(char_at(state->text, pos), ch) == m &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
                     }
@@ -16435,7 +16753,7 @@ backtrack:
                           char_at(state->text, pos), ch) == m &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
                     }
@@ -16473,7 +16791,7 @@ backtrack:
                           char_at(state->text, pos - 1), ch) == m &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
                     }
@@ -16510,7 +16828,7 @@ backtrack:
                         if (same_char(char_at(state->text, pos - 1), ch) == m
                           && !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
                     }
@@ -16529,7 +16847,7 @@ backtrack:
 
                     for (;;) {
                         Py_ssize_t found;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos >= state->text_end && state->partial_side ==
                           RE_PARTIAL_RIGHT)
@@ -16537,7 +16855,7 @@ backtrack:
 
                         /* Look for the tail string. */
                         found = string_search(state, test, pos + 1, limit +
-                          length, TRUE, &is_partial);
+                          length, true, &is_partial);
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
 
@@ -16568,7 +16886,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
                     }
@@ -16584,7 +16902,7 @@ backtrack:
                     for (;;) {
                         Py_ssize_t found;
                         Py_ssize_t new_pos;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos >= state->text_end && state->partial_side ==
                           RE_PARTIAL_RIGHT)
@@ -16623,7 +16941,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             skip_pos = new_pos;
                             break;
                         }
@@ -16640,7 +16958,7 @@ backtrack:
                     for (;;) {
                         Py_ssize_t found;
                         Py_ssize_t new_pos;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos <= state->text_start && state->partial_side == RE_PARTIAL_LEFT)
                             return RE_ERROR_PARTIAL;
@@ -16678,7 +16996,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             skip_pos = new_pos;
                             break;
                         }
@@ -16698,7 +17016,7 @@ backtrack:
 
                     for (;;) {
                         Py_ssize_t found;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos >= state->text_end && state->partial_side ==
                           RE_PARTIAL_RIGHT)
@@ -16706,7 +17024,7 @@ backtrack:
 
                         /* Look for the tail string. */
                         found = string_search_ign(state, test, pos + 1, limit +
-                          length, TRUE, &is_partial);
+                          length, true, &is_partial);
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
 
@@ -16737,7 +17055,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
                     }
@@ -16756,14 +17074,14 @@ backtrack:
 
                     for (;;) {
                         Py_ssize_t found;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos <= state->text_start && state->partial_side == RE_PARTIAL_LEFT)
                             return RE_ERROR_PARTIAL;
 
                         /* Look for the tail string. */
                         found = string_search_ign_rev(state, test, pos - 1,
-                          limit - length, TRUE, &is_partial);
+                          limit - length, true, &is_partial);
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
 
@@ -16794,7 +17112,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
                     }
@@ -16813,14 +17131,14 @@ backtrack:
 
                     for (;;) {
                         Py_ssize_t found;
-                        BOOL is_partial;
+                        bool is_partial;
 
                         if (pos <= state->text_start && state->partial_side == RE_PARTIAL_LEFT)
                             return RE_ERROR_PARTIAL;
 
                         /* Look for the tail string. */
                         found = string_search_rev(state, test, pos - 1, limit -
-                          length, TRUE, &is_partial);
+                          length, true, &is_partial);
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
 
@@ -16851,7 +17169,7 @@ backtrack:
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
                     }
@@ -16878,7 +17196,7 @@ backtrack:
                         if (status == RE_ERROR_SUCCESS &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
-                            match = TRUE;
+                            match = true;
                             break;
                         }
 
@@ -16946,7 +17264,7 @@ backtrack:
         {
             RE_Node* lookaround;
             RE_LookaroundStateData data_l;
-            BOOL has_groups;
+            bool has_groups;
             TRACE(("%s\n", re_op_text[op]))
 
             /* sstack: node slice_start slice_end text_pos ...
@@ -17034,7 +17352,7 @@ backtrack:
             TRACE(("%s %u\n", re_op_text[op], (unsigned int)index))
 
             /* We want to match the body. */
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* Restore the repeat info. */
             rp_data->count = count;
@@ -17080,7 +17398,7 @@ backtrack:
             TRACE(("%s %u\n", re_op_text[op], (unsigned int)index))
 
             /* We want to match the tail. */
-            rp_data = &state->repeats[index];
+            rp_data = get_repeat_data(state, index);
 
             /* Restore the repeat info. */
             rp_data->count = count;
@@ -17142,7 +17460,7 @@ backtrack:
         }
         case RE_OP_START_GROUP: /* Start of a capture group. */
         {
-            BOOL capture;
+            bool capture;
             TRACE(("%s\n", re_op_text[op]))
 
             /* If capturing:
@@ -17224,7 +17542,7 @@ backtrack:
             TRACE(("%s %u\n", re_op_text[op], (unsigned int)index))
 
             /* The tail may have failed to match at this position. */
-            if (!guard_repeat(state, index, text_pos, RE_STATUS_TAIL, TRUE))
+            if (!guard_repeat(state, index, text_pos, RE_STATUS_TAIL, true))
                 return RE_ERROR_MEMORY;
             break;
         }
@@ -17352,18 +17670,6 @@ Py_LOCAL_INLINE(void) discard_groups(RE_State* state, RE_GroupData*
     release_GIL(state);
 }
 
-/* Saves the fuzzy counts. */
-Py_LOCAL_INLINE(void) save_fuzzy_counts(RE_State* state, size_t* fuzzy_counts)
-  {
-    Py_MEMCPY(fuzzy_counts, state->fuzzy_counts, sizeof(state->fuzzy_counts));
-}
-
-/* Restores the fuzzy counts. */
-Py_LOCAL_INLINE(void) restore_fuzzy_counts(RE_State* state, size_t*
-  fuzzy_counts) {
-    Py_MEMCPY(state->fuzzy_counts, fuzzy_counts, sizeof(state->fuzzy_counts));
-}
-
 /* Initialises the list of best matches found so far. */
 Py_LOCAL_INLINE(void) init_best_list(RE_BestList* best_list) {
     best_list->capacity = 0;
@@ -17385,7 +17691,7 @@ Py_LOCAL_INLINE(void) clear_best_list(RE_BestList* best_list) {
 }
 
 /* Adds a new entry to the list of best matches found so far. */
-Py_LOCAL_INLINE(BOOL) add_to_best_list(RE_State* state, RE_BestList* best_list,
+Py_LOCAL_INLINE(bool) add_to_best_list(RE_State* state, RE_BestList* best_list,
   Py_ssize_t match_pos, Py_ssize_t text_pos) {
     RE_BestEntry* entry;
 
@@ -17401,7 +17707,7 @@ Py_LOCAL_INLINE(BOOL) add_to_best_list(RE_State* state, RE_BestList* best_list,
         new_entries = safe_realloc(state, best_list->entries, new_capacity *
           sizeof(RE_BestEntry));
         if (!new_entries)
-            return FALSE;
+            return false;
 
         best_list->entries = new_entries;
         best_list->capacity = new_capacity;
@@ -17411,18 +17717,18 @@ Py_LOCAL_INLINE(BOOL) add_to_best_list(RE_State* state, RE_BestList* best_list,
     entry->match_pos = match_pos;
     entry->text_pos = text_pos;
 
-    return TRUE;
+    return true;
 }
 
 /* Performs a match or search from the current text position for a best fuzzy
  * match.
  */
-Py_LOCAL_INLINE(int) do_best_fuzzy_match(RE_State* state, BOOL search) {
+Py_LOCAL_INLINE(int) do_best_fuzzy_match(RE_State* state, bool search) {
     Py_ssize_t available;
     int step;
     size_t fewest_errors;
-    BOOL must_advance;
-    BOOL found_match;
+    bool must_advance;
+    bool found_match;
     RE_BestList best_list;
     RE_BestChangesList best_changes_list;
     Py_ssize_t start_pos;
@@ -17445,7 +17751,7 @@ Py_LOCAL_INLINE(int) do_best_fuzzy_match(RE_State* state, BOOL search) {
       state->slice_end;
 
     must_advance = state->must_advance;
-    found_match = FALSE;
+    found_match = false;
 
     init_best_list(&best_list);
     init_best_changes_list(&best_changes_list);
@@ -17478,7 +17784,7 @@ Py_LOCAL_INLINE(int) do_best_fuzzy_match(RE_State* state, BOOL search) {
             break;
 
         /* It was a successful match. */
-        found_match = TRUE;
+        found_match = true;
 
         if (state->total_errors < fewest_errors) {
             /* This match was better than any of the previous ones. */
@@ -17568,17 +17874,17 @@ Py_LOCAL_INLINE(int) do_best_fuzzy_match(RE_State* state, BOOL search) {
                     while (state->max_errors <= error_limit) {
                         state->text_pos = start_pos;
                         init_match(state);
-                        status = basic_match(state, FALSE);
+                        status = basic_match(state, false);
 
                         if (status < 0)
                             goto error;
 
                         if (status == RE_ERROR_SUCCESS) {
-                            BOOL better = FALSE;
+                            bool better = false;
 
                             if (state->total_errors < error_limit || (i == 0 &&
                               offset == 0))
-                                better = TRUE;
+                                better = true;
                             else if (state->total_errors == error_limit)
                                 /* The cost is as low as the current best, but
                                  * is it earlier?
@@ -17656,6 +17962,9 @@ Py_LOCAL_INLINE(int) do_best_fuzzy_match(RE_State* state, BOOL search) {
                 else
                     state->slice_end = slice_end;
 
+                /* We've narrowed the slice. The required string position might now be outside it. */
+                state->req_pos = -1;
+
                 state->max_errors = fewest_errors;
                 state->text_pos = entry->match_pos;
                 init_match(state);
@@ -17695,13 +18004,13 @@ error:
 /* Performs a match or search from the current text position for an enhanced
  * fuzzy match.
  */
-Py_LOCAL_INLINE(int) do_enhanced_fuzzy_match(RE_State* state, BOOL search) {
+Py_LOCAL_INLINE(int) do_enhanced_fuzzy_match(RE_State* state, bool search) {
     PatternObject* pattern;
     Py_ssize_t available;
     size_t fewest_errors;
     RE_GroupData* best_groups;
     Py_ssize_t best_match_pos;
-    BOOL must_advance;
+    bool must_advance;
     Py_ssize_t slice_start;
     Py_ssize_t slice_end;
     int status;
@@ -17761,12 +18070,12 @@ Py_LOCAL_INLINE(int) do_enhanced_fuzzy_match(RE_State* state, BOOL search) {
             break;
 
         if (status == RE_ERROR_SUCCESS) {
-            BOOL better;
+            bool better;
 
             better = state->total_errors < fewest_errors;
 
             if (better) {
-                BOOL same_match;
+                bool same_match;
 
                 fewest_errors = state->total_errors;
                 state->max_errors = fewest_errors;
@@ -17777,7 +18086,7 @@ Py_LOCAL_INLINE(int) do_enhanced_fuzzy_match(RE_State* state, BOOL search) {
 
                 same_match = state->match_pos == best_match_pos &&
                   state->text_pos == best_text_pos;
-                same_match = FALSE;
+                same_match = false;
 
                 if (best_groups) {
                     size_t g;
@@ -17860,7 +18169,7 @@ error:
 /* Performs a match or search from the current text position for a simple fuzzy
  * match.
  */
-Py_LOCAL_INLINE(int) do_simple_fuzzy_match(RE_State* state, BOOL search) {
+Py_LOCAL_INLINE(int) do_simple_fuzzy_match(RE_State* state, bool search) {
     Py_ssize_t available;
     int status;
     TRACE(("<<do_simple_fuzzy_match>>\n"))
@@ -17897,7 +18206,7 @@ Py_LOCAL_INLINE(int) do_simple_fuzzy_match(RE_State* state, BOOL search) {
 /* Performs a match or search from the current text position for an exact
  * match.
  */
-Py_LOCAL_INLINE(int) do_exact_match(RE_State* state, BOOL search) {
+Py_LOCAL_INLINE(int) do_exact_match(RE_State* state, bool search) {
     Py_ssize_t available;
     int status;
     TRACE(("<<do_exact_match>>\n"))
@@ -17932,7 +18241,7 @@ Py_LOCAL_INLINE(int) do_exact_match(RE_State* state, BOOL search) {
 }
 
 /* Performs the requested kind (i.e. fuzziness) of match. */
-Py_LOCAL_INLINE(int) do_match_2(RE_State* state, BOOL search) {
+Py_LOCAL_INLINE(int) do_match_2(RE_State* state, bool search) {
     PatternObject* pattern;
 
     pattern = state->pattern;
@@ -17954,7 +18263,7 @@ Py_LOCAL_INLINE(int) do_match_2(RE_State* state, BOOL search) {
  * The state can sometimes be shared across threads. In such instances there's
  * a lock (mutex) on it. The lock is held for the duration of matching.
  */
-Py_LOCAL_INLINE(int) do_match(RE_State* state, BOOL search) {
+Py_LOCAL_INLINE(int) do_match(RE_State* state, bool search) {
     PatternObject* pattern;
     int status;
     TRACE(("<<do_match>>\n"))
@@ -17964,10 +18273,10 @@ Py_LOCAL_INLINE(int) do_match(RE_State* state, BOOL search) {
     /* Is there enough to search? */
     if (state->reverse) {
         if (state->text_pos < state->slice_start)
-            return FALSE;
+            return false;
     } else {
         if (state->text_pos > state->slice_end)
-            return FALSE;
+            return false;
     }
 
     /* Release the GIL. */
@@ -17993,9 +18302,21 @@ Py_LOCAL_INLINE(int) do_match(RE_State* state, BOOL search) {
         state->partial_side = partial_side;
 
         if (status == RE_ERROR_FAILURE) {
+            Py_ssize_t slice_start;
+            Py_ssize_t slice_end;
+
             /* Fall back to the partial match as originally requested. */
             state->text_pos = text_pos;
+
+            /* Save the current slice boundaries because a partial match may change them. */
+            slice_start = state->slice_start;
+            slice_end = state->slice_end;
+
             status = do_match_2(state, search);
+
+            /* Restore the original slice boundaries. */
+            state->slice_start = slice_start;
+            state->slice_end = slice_end;
         }
     }
 
@@ -18050,9 +18371,9 @@ Py_LOCAL_INLINE(int) do_match(RE_State* state, BOOL search) {
  * the responsibility of the caller to release the buffer when it's no longer
  * needed.
  */
-Py_LOCAL_INLINE(BOOL) get_string(PyObject* string, RE_StringInfo* str_info) {
+Py_LOCAL_INLINE(bool) get_string(PyObject* string, RE_StringInfo* str_info) {
     /* Given a Python object, return a data pointer, a length (in characters),
-     * and a character size. Return FALSE if the object is not a string (or not
+     * and a character size. Return false if the object is not a string (or not
      * compatible).
      */
     /* Unicode objects do not support the buffer API. So, get the data directly
@@ -18061,36 +18382,34 @@ Py_LOCAL_INLINE(BOOL) get_string(PyObject* string, RE_StringInfo* str_info) {
     if (PyUnicode_Check(string)) {
         /* Unicode strings don't always support the buffer interface. */
         if (PyUnicode_READY(string) == -1)
-            return FALSE;
+            return false;
 
         str_info->characters = (void*)PyUnicode_DATA(string);
-        str_info->length = PyUnicode_GET_LENGTH(string);
+        str_info->length = PyUnicode_GetLength(string);
         str_info->charsize = PyUnicode_KIND(string);
-        str_info->is_unicode = TRUE;
-        str_info->should_release = FALSE;
-        return TRUE;
+        str_info->is_unicode = true;
+        str_info->should_release = false;
+        return true;
     }
 
     /* Get pointer to string buffer. */
-    if (PyObject_GetBuffer(string, &str_info->view, PyBUF_SIMPLE) != 0) {
-        PyErr_SetString(PyExc_TypeError, "expected string or buffer");
-        return FALSE;
-    }
+    if (PyObject_GetBuffer(string, &str_info->view, PyBUF_SIMPLE) != 0)
+        return false;
 
     if (!str_info->view.buf) {
         PyBuffer_Release(&str_info->view);
         PyErr_SetString(PyExc_ValueError, "buffer is NULL");
-        return FALSE;
+        return false;
     }
 
-    str_info->should_release = TRUE;
+    str_info->should_release = true;
 
     str_info->characters = str_info->view.buf;
     str_info->length = str_info->view.len;
     str_info->charsize = 1;
-    str_info->is_unicode = FALSE;
+    str_info->is_unicode = false;
 
-    return TRUE;
+    return true;
 }
 
 /* Deallocates the groups storage. */
@@ -18107,11 +18426,13 @@ Py_LOCAL_INLINE(void) dealloc_groups(RE_GroupData* groups, size_t group_count)
     re_dealloc(groups);
 }
 
+Py_LOCAL_INLINE(void) dealloc_repeats(RE_RepeatData* repeats, size_t repeat_count);
+
 /* Initialises a state object. */
-Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
+Py_LOCAL_INLINE(bool) state_init_2(RE_State* state, PatternObject* pattern,
   PyObject* string, RE_StringInfo* str_info, Py_ssize_t start, Py_ssize_t end,
-  BOOL overlapped, int concurrent, BOOL partial, BOOL use_lock, BOOL
-  visible_captures, BOOL match_all, Py_ssize_t timeout) {
+  bool overlapped, int concurrent, bool partial, bool use_lock, bool
+  visible_captures, bool match_all, Py_ssize_t timeout) {
     Py_ssize_t final_pos;
     int p;
 
@@ -18122,6 +18443,10 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
     ByteStack_init(state, &state->pstack);
 
     /* We might already have some cached storage we can use for bstack. */
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&pattern->mutex);
+    #endif
+
     if (pattern->stack_storage) {
         state->bstack.storage = pattern->stack_storage;
         state->bstack.capacity = pattern->stack_capacity;
@@ -18129,9 +18454,15 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
         pattern->stack_capacity = 0;
     }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&pattern->mutex);
+    #endif
+
     state->groups = NULL;
     state->best_match_groups = NULL;
     state->repeats = NULL;
+    state->active_repeat_count = 0;
+    state->active_repeat_indexes = NULL;
     state->visible_captures = visible_captures;
     state->match_all = match_all;
     state->lock = NULL;
@@ -18155,10 +18486,22 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
     if (pattern->true_group_count) {
         size_t g;
 
+        #if defined(Py_GIL_DISABLED)
+        PyMutex_Lock(&pattern->mutex);
+        #endif
+
         if (pattern->groups_storage) {
             state->groups = pattern->groups_storage;
             pattern->groups_storage = NULL;
+
+            #if defined(Py_GIL_DISABLED)
+            PyMutex_Unlock(&pattern->mutex);
+            #endif
         } else {
+            #if defined(Py_GIL_DISABLED)
+            PyMutex_Unlock(&pattern->mutex);
+            #endif
+
             state->groups = (RE_GroupData*)re_alloc(pattern->true_group_count *
               sizeof(RE_GroupData));
             if (!state->groups)
@@ -18170,14 +18513,8 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
                 RE_GroupSpan* captures;
 
                 captures = (RE_GroupSpan*)re_alloc(sizeof(RE_GroupSpan));
-                if (!captures) {
-                    size_t i;
-
-                    for (i = 0; i < g; i++)
-                        re_dealloc(state->groups[i].captures);
-
+                if (!captures)
                     goto error;
-                }
 
                 state->groups[g].captures = captures;
                 state->groups[g].capacity = 1;
@@ -18199,6 +18536,9 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
         end = 0;
     else if (end > str_info->length)
         end = str_info->length;
+
+    if (end < start)
+        end = start;
 
     state->overlapped = overlapped;
     state->min_width = pattern->min_width;
@@ -18293,22 +18633,54 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
      * matches.
      */
     state->version_0 = (pattern->flags & RE_FLAG_VERSION1) == 0;
-    state->must_advance = FALSE;
+    state->must_advance = false;
 
     state->pattern = pattern;
     state->string = string;
 
     if (pattern->repeat_count) {
+        size_t r;
+
+        state->active_repeat_indexes = (size_t*)re_alloc(pattern->repeat_count * sizeof(size_t));
+        if (!state->active_repeat_indexes)
+            goto error;
+
+        #if defined(Py_GIL_DISABLED)
+        PyMutex_Lock(&pattern->mutex);
+        #endif
+
         if (pattern->repeats_storage) {
             state->repeats = pattern->repeats_storage;
             pattern->repeats_storage = NULL;
+
+            #if defined(Py_GIL_DISABLED)
+            PyMutex_Unlock(&pattern->mutex);
+            #endif
         } else {
+            #if defined(Py_GIL_DISABLED)
+            PyMutex_Unlock(&pattern->mutex);
+            #endif
+
             state->repeats = (RE_RepeatData*)re_alloc(pattern->repeat_count *
               sizeof(RE_RepeatData));
             if (!state->repeats)
                 goto error;
             memset(state->repeats, 0, pattern->repeat_count *
               sizeof(RE_RepeatData));
+        }
+
+        /* Cached storage can contain non-default state from a prior operation.
+         * Seed once; subsequent snapshots and guard resets visit accessed slots.
+         */
+        for (r = 0; r < pattern->repeat_count; r++) {
+            RE_RepeatData* repeat;
+
+            repeat = &state->repeats[r];
+            repeat->active = false;
+            repeat->body_guard_list.last_text_pos = -1;
+            repeat->tail_guard_list.last_text_pos = -1;
+            if (!repeat_is_default(repeat))
+                get_repeat_data(state, r);
         }
     }
 
@@ -18325,6 +18697,10 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
     state->fuzzy_changes.count = 0;
     state->fuzzy_changes.items = NULL;
 
+    state->best_fuzzy_changes.capacity = 0;
+    state->best_fuzzy_changes.count = 0;
+    state->best_fuzzy_changes.items = NULL;
+
     Py_INCREF(state->pattern);
     Py_INCREF(state->string);
 
@@ -18333,10 +18709,10 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
      */
     switch (concurrent) {
     case RE_CONC_NO:
-        state->is_multithreaded = FALSE;
+        state->is_multithreaded = false;
         break;
     case RE_CONC_YES:
-        state->is_multithreaded = TRUE;
+        state->is_multithreaded = true;
         break;
     default:
         state->is_multithreaded = PyUnicode_Check(string) ||
@@ -18349,44 +18725,53 @@ Py_LOCAL_INLINE(BOOL) state_init_2(RE_State* state, PatternObject* pattern,
 
     /* A state struct can sometimes be shared across threads. In such
      * instances, if multithreading is enabled we need to protect the state
-     * with a lock (mutex) during matching.
+     * with a lock (mutex) during matching. Without the GIL, the state always
+     * needs protecting.
      */
+#if defined(Py_GIL_DISABLED)
+    if (use_lock)
+#else
     if (state->is_multithreaded && use_lock)
+#endif
         state->lock = PyThread_allocate_lock();
 
     for (p = 0; p < MAX_SEARCH_POSITIONS; p++)
         state->search_positions[p].start_pos = -1;
 
-    return TRUE;
+    return true;
 
 error:
+    ByteStack_fini(state, &state->sstack);
+    ByteStack_fini(state, &state->bstack);
+    ByteStack_fini(state, &state->pstack);
+    re_dealloc(state->active_repeat_indexes);
     re_dealloc(state->group_call_guard_list);
-    re_dealloc(state->repeats);
+    dealloc_repeats(state->repeats, pattern->repeat_count);
     dealloc_groups(state->groups, pattern->true_group_count);
     re_dealloc(state->fuzzy_guards);
     state->repeats = NULL;
     state->groups = NULL;
     state->fuzzy_guards = NULL;
-    return FALSE;
+    return false;
 }
 
 /* Checks that the string has the same charsize as the pattern. */
-Py_LOCAL_INLINE(BOOL) check_compatible(PatternObject* pattern, BOOL unicode) {
+Py_LOCAL_INLINE(bool) check_compatible(PatternObject* pattern, bool unicode) {
     if (PyBytes_Check(pattern->pattern)) {
         if (unicode) {
             PyErr_SetString(PyExc_TypeError,
               "cannot use a bytes pattern on a string-like object");
-            return FALSE;
+            return false;
         }
     } else {
         if (!unicode) {
             PyErr_SetString(PyExc_TypeError,
               "cannot use a string pattern on a bytes-like object");
-            return FALSE;
+            return false;
         }
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Releases the string's buffer, if necessary. */
@@ -18396,35 +18781,35 @@ Py_LOCAL_INLINE(void) release_buffer(RE_StringInfo* str_info) {
 }
 
 /* Initialises a state object. */
-Py_LOCAL_INLINE(BOOL) state_init(RE_State* state, PatternObject* pattern,
-  PyObject* string, Py_ssize_t start, Py_ssize_t end, BOOL overlapped, int
-  concurrent, BOOL partial, BOOL use_lock, BOOL visible_captures, BOOL
+Py_LOCAL_INLINE(bool) state_init(RE_State* state, PatternObject* pattern,
+  PyObject* string, Py_ssize_t start, Py_ssize_t end, bool overlapped, int
+  concurrent, bool partial, bool use_lock, bool visible_captures, bool
   match_all, Py_ssize_t timeout) {
     RE_StringInfo str_info;
 
     /* Get the string to search or match. */
     if (!get_string(string, &str_info))
-        return FALSE;
+        return false;
 
     /* If we fail to initialise the state then we need to release the buffer if
      * the string is a buffer object.
      */
     if (!check_compatible(pattern, str_info.is_unicode)) {
         release_buffer(&str_info);
-        return FALSE;
+        return false;
     }
 
     if (!state_init_2(state, pattern, string, &str_info, start, end,
       overlapped, concurrent, partial, use_lock, visible_captures, match_all,
       timeout)) {
         release_buffer(&str_info);
-        return FALSE;
+        return false;
     }
 
     /* The state has been initialised successfully, so now the state has the
      * responsibility of releasing the buffer if the string is a buffer object.
      */
-    return TRUE;
+    return true;
 }
 
 /* Deallocates repeat data. */
@@ -18469,6 +18854,11 @@ Py_LOCAL_INLINE(void) state_fini(RE_State* state) {
         PyThread_free_lock(state->lock);
 
     pattern = state->pattern;
+    re_dealloc(state->active_repeat_indexes);
+
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&pattern->mutex);
+    #endif
 
     /* If possible cache the storage of bstack. */
     if (!pattern->stack_storage) {
@@ -18490,14 +18880,6 @@ Py_LOCAL_INLINE(void) state_fini(RE_State* state) {
         }
     }
 
-    /* Clear the stacks. */
-    ByteStack_fini(state, &state->sstack);
-    ByteStack_fini(state, &state->bstack);
-    ByteStack_fini(state, &state->pstack);
-
-    if (state->best_match_groups)
-        dealloc_groups(state->best_match_groups, pattern->true_group_count);
-
     if (pattern->groups_storage)
         dealloc_groups(state->groups, pattern->true_group_count);
     else
@@ -18507,6 +18889,18 @@ Py_LOCAL_INLINE(void) state_fini(RE_State* state) {
         dealloc_repeats(state->repeats, pattern->repeat_count);
     else
         pattern->repeats_storage = state->repeats;
+
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&pattern->mutex);
+    #endif
+
+    if (state->best_match_groups)
+        dealloc_groups(state->best_match_groups, pattern->true_group_count);
+
+    /* Clear the stacks. */
+    ByteStack_fini(state, &state->sstack);
+    ByteStack_fini(state, &state->bstack);
+    ByteStack_fini(state, &state->pstack);
 
     for (i = 0; i < pattern->call_ref_info_count; i++)
         re_dealloc(state->group_call_guard_list[i].spans);
@@ -18518,6 +18912,7 @@ Py_LOCAL_INLINE(void) state_fini(RE_State* state) {
         dealloc_fuzzy_guards(state->fuzzy_guards, pattern->fuzzy_count);
 
     re_dealloc(state->fuzzy_changes.items);
+    re_dealloc(state->best_fuzzy_changes.items);
 
     Py_DECREF(state->pattern);
     Py_DECREF(state->string);
@@ -18567,6 +18962,9 @@ static void match_dealloc(PyObject* self_) {
 Py_LOCAL_INLINE(PyObject*) ensure_immutable(PyObject* string) {
     PyObject* new_string;
 
+    if (!string)
+        return NULL;
+
     if (PyUnicode_CheckExact(string) || PyBytes_CheckExact(string))
         return string;
 
@@ -18597,7 +18995,7 @@ Py_LOCAL_INLINE(PyObject*) unicode_slice(PyObject* string, Py_ssize_t start,
   Py_ssize_t end) {
     Py_ssize_t length;
 
-    length = PyUnicode_GET_LENGTH(string);
+    length = PyUnicode_GetLength(string);
     start = limited_range(start, 0, length);
     end = limited_range(end, 0, length);
 
@@ -18797,8 +19195,11 @@ static PyObject* match_get_ends_by_index(MatchObject* self, Py_ssize_t index) {
         if (!item)
             goto error;
 
-        /* PyList_SetItem borrows the reference. */
-        PyList_SetItem(result, 0, item);
+        /* PyList_SetItem steals the reference on success. */
+        if (PyList_SetItem(result, 0, item) < 0) {
+            Py_DECREF(item);
+            goto error;
+        }
 
         return result;
     }
@@ -18817,8 +19218,11 @@ static PyObject* match_get_ends_by_index(MatchObject* self, Py_ssize_t index) {
         if (!item)
             goto error;
 
-        /* PyList_SetItem borrows the reference. */
-        PyList_SetItem(result, i, item);
+        /* PyList_SetItem steals the reference on success. */
+        if (PyList_SetItem(result, i, item) < 0) {
+            Py_DECREF(item);
+            goto error;
+        }
     }
 
     return result;
@@ -18934,8 +19338,11 @@ static PyObject* match_get_captures_by_index(MatchObject* self, Py_ssize_t
         if (!slice)
             goto error;
 
-        /* PyList_SetItem borrows the reference. */
-        PyList_SetItem(result, 0, slice);
+        /* PyList_SetItem steals the reference on success. */
+        if (PyList_SetItem(result, 0, slice) < 0) {
+            Py_DECREF(slice);
+            goto error;
+        }
 
         return result;
     }
@@ -18956,8 +19363,11 @@ static PyObject* match_get_captures_by_index(MatchObject* self, Py_ssize_t
         if (!slice)
             goto error;
 
-        /* PyList_SetItem borrows the reference. */
-        PyList_SetItem(result, i, slice);
+        /* PyList_SetItem steals the reference on success. */
+        if (PyList_SetItem(result, i, slice) < 0) {
+            Py_DECREF(slice);
+            goto error;
+        }
     }
 
     return result;
@@ -18984,7 +19394,7 @@ Py_LOCAL_INLINE(Py_ssize_t) as_group_index(PyObject* obj) {
  * The supplied index can be an integer or a string (group name) object.
  */
 Py_LOCAL_INLINE(Py_ssize_t) match_get_group_index(MatchObject* self, PyObject*
-  index, BOOL allow_neg) {
+  index, bool allow_neg) {
     Py_ssize_t group;
 
     /* Is the index an integer? */
@@ -19025,7 +19435,7 @@ Py_LOCAL_INLINE(Py_ssize_t) match_get_group_index(MatchObject* self, PyObject*
 
 /* Gets a MatchObject's group by object index. */
 Py_LOCAL_INLINE(PyObject*) match_get_group(MatchObject* self, PyObject* index,
-  PyObject* def, BOOL allow_neg) {
+  PyObject* def, bool allow_neg) {
     /* Check that the index is an integer or a string. */
     if (PyLong_Check(index) || PyUnicode_Check(index) || PyBytes_Check(index))
         return match_get_group_by_index(self, match_get_group_index(self,
@@ -19040,7 +19450,7 @@ Py_LOCAL_INLINE(PyObject*) get_by_arg(MatchObject* self, PyObject* index,
   RE_GetByIndexFunc get_by_index) {
     /* Check that the index is an integer or a string. */
     if (PyLong_Check(index) || PyUnicode_Check(index) || PyBytes_Check(index))
-        return get_by_index(self, match_get_group_index(self, index, FALSE));
+        return get_by_index(self, match_get_group_index(self, index, false));
 
     set_error(RE_ERROR_GROUP_INDEX_TYPE, index);
     return NULL;
@@ -19052,7 +19462,7 @@ static PyObject* match_group(MatchObject* self, PyObject* args) {
     PyObject* result;
     Py_ssize_t i;
 
-    size = PyTuple_GET_SIZE(args);
+    size = PyTuple_Size(args);
 
     switch (size) {
     case 0:
@@ -19060,32 +19470,43 @@ static PyObject* match_group(MatchObject* self, PyObject* args) {
         result = match_get_group_by_index(self, 0, Py_None);
         break;
     case 1:
-        /* group(x). PyTuple_GET_ITEM borrows the reference. */
-        result = match_get_group(self, PyTuple_GET_ITEM(args, 0), Py_None,
-          FALSE);
+        /* group(x). PyTuple_GetItem borrows the reference. */
+        result = match_get_group(self, PyTuple_GetItem(args, 0), Py_None,
+          false);
         break;
     default:
+    {
+        PyObject* list;
+        int status;
+
         /* group(x, y, z, ...) */
         /* Fetch multiple items. */
-        result = PyTuple_New(size);
-        if (!result)
+        list = PyList_New(0);
+        if (!list)
             return NULL;
 
         for (i = 0; i < size; i++) {
             PyObject* item;
 
-            /* PyTuple_GET_ITEM borrows the reference. */
-            item = match_get_group(self, PyTuple_GET_ITEM(args, i), Py_None,
-              FALSE);
+            item = match_get_group(self, PyTuple_GetItem(args, i), Py_None,
+              false);
             if (!item) {
-                Py_DECREF(result);
+                Py_DECREF(list);
                 return NULL;
             }
 
-            /* PyTuple_SET_ITEM borrows the reference. */
-            PyTuple_SET_ITEM(result, i, item);
+            status = PyList_Append(list, item);
+            Py_DECREF(item);
+            if (status != 0) {
+                Py_DECREF(list);
+                return NULL;
+            }
         }
+
+        result = PyList_AsTuple(list);
+        Py_DECREF(list);
         break;
+    }
     }
 
     return result;
@@ -19098,7 +19519,7 @@ Py_LOCAL_INLINE(PyObject*) get_from_match(MatchObject* self, PyObject* args,
     PyObject* result;
     Py_ssize_t i;
 
-    size = PyTuple_GET_SIZE(args);
+    size = PyTuple_Size(args);
 
     switch (size) {
     case 0:
@@ -19106,8 +19527,8 @@ Py_LOCAL_INLINE(PyObject*) get_from_match(MatchObject* self, PyObject* args,
         result = get_by_index(self, 0);
         break;
     case 1:
-        /* get(x). PyTuple_GET_ITEM borrows the reference. */
-        result = get_by_arg(self, PyTuple_GET_ITEM(args, 0), get_by_index);
+        /* get(x). PyTuple_GetItem borrows the reference. */
+        result = get_by_arg(self, PyTuple_GetItem(args, 0), get_by_index);
         break;
     default:
         /* get(x, y, z, ...) */
@@ -19119,8 +19540,8 @@ Py_LOCAL_INLINE(PyObject*) get_from_match(MatchObject* self, PyObject* args,
         for (i = 0; i < size; i++) {
             PyObject* item;
 
-            /* PyTuple_GET_ITEM borrows the reference. */
-            item = get_by_arg(self, PyTuple_GET_ITEM(args, i), get_by_index);
+            /* PyTuple_GetItem borrows the reference. */
+            item = get_by_arg(self, PyTuple_GetItem(args, i), get_by_index);
             if (!item) {
                 Py_DECREF(result);
                 return NULL;
@@ -19303,7 +19724,7 @@ static PyObject* match_groupdict(MatchObject* self, PyObject* args, PyObject*
         if (!key)
             goto failed;
 
-        value = match_get_group(self, key, def, FALSE);
+        value = match_get_group(self, key, def, false);
         if (!value)
             goto failed;
 
@@ -19348,7 +19769,7 @@ static PyObject* match_capturesdict(MatchObject* self) {
         if (!key)
             goto failed;
 
-        group = match_get_group_index(self, key, FALSE);
+        group = match_get_group_index(self, key, false);
         if (group < 0)
             goto failed;
 
@@ -19463,8 +19884,8 @@ Py_LOCAL_INLINE(PyObject*) get_match_replacement(MatchObject* self, PyObject*
 }
 
 /* Initialises the join list. */
-Py_LOCAL_INLINE(void) init_join_list(RE_JoinInfo* join_info, BOOL reversed,
-  BOOL is_unicode) {
+Py_LOCAL_INLINE(void) init_join_list(RE_JoinInfo* join_info, bool reversed,
+  bool is_unicode) {
     join_info->list = NULL;
     join_info->item = NULL;
     join_info->reversed = reversed;
@@ -19694,12 +20115,12 @@ static PyObject* match_expand(MatchObject* self, PyObject* str_template) {
     }
 
     /* Hand the template to the template compiler. */
-    replacement = call("regex.regex", "_compile_replacement_helper",
+    replacement = call("regex._main", "_compile_replacement_helper",
       PyTuple_Pack(2, self->pattern, str_template));
     if (!replacement)
         return NULL;
 
-    init_join_list(&join_info, FALSE, PyUnicode_Check(self->string));
+    init_join_list(&join_info, false, PyUnicode_Check(self->substring));
 
     /* Add each part of the template to the list. */
     size = PyList_Size(replacement);
@@ -19740,11 +20161,11 @@ error:
 static PyTypeObject Capture_Type = {
     PyVarObject_HEAD_INIT(NULL,0)
     "_regex.Capture",
-    sizeof(MatchObject)
+    sizeof(CaptureObject)
 };
 
 /* Creates a new CaptureObject. */
-Py_LOCAL_INLINE(PyObject*) make_capture_object(MatchObject** match_indirect,
+Py_LOCAL_INLINE(PyObject*) make_capture_object(MatchObject* match,
   Py_ssize_t index) {
     CaptureObject* capture;
 
@@ -19753,14 +20174,14 @@ Py_LOCAL_INLINE(PyObject*) make_capture_object(MatchObject** match_indirect,
         return NULL;
 
     capture->group_index = index;
-    capture->match_indirect = match_indirect;
+    capture->match = match;
+    Py_INCREF(capture->match);
 
     return (PyObject*)capture;
 }
 
 /* Makes a MatchObject's capture dictionary. */
-Py_LOCAL_INLINE(PyObject*) make_capture_dict(MatchObject* match, MatchObject**
-  match_indirect) {
+Py_LOCAL_INLINE(PyObject*) make_capture_dict(MatchObject* match) {
     PyObject* result;
     PyObject* keys;
     PyObject* values = NULL;
@@ -19798,7 +20219,7 @@ Py_LOCAL_INLINE(PyObject*) make_capture_dict(MatchObject* match, MatchObject**
         if (v == -1 && PyErr_Occurred())
             goto failed;
 
-        value = make_capture_object(match_indirect, v);
+        value = make_capture_object(match, v);
         if (!value)
             goto failed;
 
@@ -19820,28 +20241,52 @@ failed:
     return NULL;
 }
 
+/* Sets the match object for a capture object. */
+Py_LOCAL_INLINE(void) set_capture_match(PyObject* capture_, MatchObject* match) {
+    CaptureObject* capture;
+
+    capture = (CaptureObject*)capture_;
+    Py_INCREF(match);
+    Py_SETREF(capture->match, match);
+}
+
 /* MatchObject's 'expandf' method. */
 static PyObject* match_expandf(MatchObject* self, PyObject* str_template) {
     PyObject* format_func;
+    PyObject* list;
     PyObject* args = NULL;
     size_t g;
-    PyObject* kwargs = NULL;
+    PyObject* kwargs;
     PyObject* result;
 
     format_func = PyObject_GetAttrString(str_template, "format");
     if (!format_func)
         return NULL;
 
-    args = PyTuple_New((Py_ssize_t)self->group_count + 1);
+    list = PyList_New(0);
+    if (!list)
+        goto error;
+
+    for (g = 0; g < self->group_count + 1; g++) {
+        PyObject* item;
+        int status;
+
+        item = make_capture_object(self, (Py_ssize_t)g);
+        if (!item)
+            goto error;
+
+        status = PyList_Append(list, item);
+        Py_DECREF(item);
+        if (status != 0)
+            goto error;
+    }
+
+    args = PyList_AsTuple(list);
+    Py_CLEAR(list);
     if (!args)
         goto error;
 
-    for (g = 0; g < self->group_count + 1; g++)
-        /* PyTuple_SetItem borrows the reference. */
-        PyTuple_SetItem(args, (Py_ssize_t)g, make_capture_object(&self,
-          (Py_ssize_t)g));
-
-    kwargs = make_capture_dict(self, &self);
+    kwargs = make_capture_dict(self);
     if (!kwargs)
         goto error;
 
@@ -19855,6 +20300,7 @@ static PyObject* match_expandf(MatchObject* self, PyObject* str_template) {
 
 error:
     Py_XDECREF(args);
+    Py_XDECREF(list);
     Py_DECREF(format_func);
     return NULL;
 }
@@ -19940,22 +20386,39 @@ Py_LOCAL_INLINE(PyObject*) match_get_group_slice(MatchObject* self, PyObject*
     if (slice_length <= 0)
         return PyTuple_New(0);
     else {
-        PyObject* result;
+        PyObject* list;
         Py_ssize_t cur;
         Py_ssize_t i;
+        PyObject* result;
 
-        result = PyTuple_New(slice_length);
-        if (!result)
+        list = PyList_New(0);
+        if (!list)
             return NULL;
 
         cur = start;
+
         for (i = 0; i < slice_length; i++) {
-            /* PyTuple_SetItem borrows the reference. */
-            PyTuple_SetItem(result, i, match_get_group_by_index(self, cur,
-              Py_None));
+            PyObject* item;
+            int status;
+
+            item = match_get_group_by_index(self, cur, Py_None);
+            if (!item) {
+                Py_DECREF(list);
+                return NULL;
+            }
+
+            status = PyList_Append(list, item);
+            Py_DECREF(item);
+            if (status != 0) {
+                Py_DECREF(list);
+                return NULL;
+            }
+
             cur += step;
         }
 
+        result = PyList_AsTuple(list);
+        Py_DECREF(list);
         return result;
     }
 }
@@ -19970,7 +20433,7 @@ static PyObject* match_getitem(MatchObject* self, PyObject* item) {
     if (PySlice_Check(item))
         return match_get_group_slice(self, item);
 
-    return match_get_group(self, item, Py_None, TRUE);
+    return match_get_group(self, item, Py_None, true);
 }
 
 /* Determines the portion of the target string which is covered by the group
@@ -20016,14 +20479,15 @@ static PyObject* match_detach_string(MatchObject* self, PyObject* unused) {
         determine_target_substring(self, &start, &end);
 
         substring = get_slice(self->string, start, end);
-        if (substring) {
-            Py_XDECREF(self->substring);
-            self->substring = substring;
-            self->substring_offset = start;
+        if (!substring)
+            return NULL;
 
-            Py_DECREF(self->string);
-            self->string = NULL;
-        }
+        Py_XDECREF(self->substring);
+        self->substring = substring;
+        self->substring_offset = start;
+
+        Py_DECREF(self->string);
+        self->string = NULL;
     }
 
     Py_RETURN_NONE;
@@ -20187,6 +20651,9 @@ static PyObject* match_lastindex(PyObject* self_, void* unused) {
 /* MatchObject's 'lastgroup' attribute. */
 static PyObject* match_lastgroup(PyObject* self_, void* unused) {
     MatchObject* self;
+#if Py_VERSION_HEX >= 0x030D0000
+    int status;
+#endif
 
     self = (MatchObject*)self_;
 
@@ -20198,6 +20665,15 @@ static PyObject* match_lastgroup(PyObject* self_, void* unused) {
         if (!index)
             return NULL;
 
+#if Py_VERSION_HEX >= 0x030D0000
+        /* PyDict_GetItemRef returns a new reference or NULL for 'result'. */
+        status = PyDict_GetItemRef(self->pattern->indexgroup, index, &result);
+        Py_DECREF(index);
+        if (status < 0)
+            return NULL;
+        if (result)
+            return result;
+#else
         /* PyDict_GetItem returns borrows a reference. */
         result = PyDict_GetItem(self->pattern->indexgroup, index);
         Py_DECREF(index);
@@ -20205,7 +20681,7 @@ static PyObject* match_lastgroup(PyObject* self_, void* unused) {
             Py_INCREF(result);
             return result;
         }
-        PyErr_Clear();
+#endif
     }
 
     Py_RETURN_NONE;
@@ -20550,7 +21026,7 @@ Py_LOCAL_INLINE(PyObject*) pattern_new_match(PatternObject* pattern, RE_State*
 
 /* Gets the text of a capture group from a state. */
 Py_LOCAL_INLINE(PyObject*) state_get_group(RE_State* state, Py_ssize_t index,
-  PyObject* string, BOOL empty) {
+  PyObject* string, bool empty) {
     RE_GroupData* group;
     Py_ssize_t start;
     Py_ssize_t end;
@@ -20582,12 +21058,15 @@ Py_LOCAL_INLINE(void) acquire_state_lock(PyObject* owner, RE_State* state) {
     if (state->lock) {
         /* In order to avoid deadlock we need to release the GIL while trying
          * to acquire the lock.
+         *
+         * Don't use release_GIL/acquire_GIL here: state->thread_state belongs
+         * to the thread that's currently holding the lock.
          */
         Py_INCREF(owner);
         if (!PyThread_acquire_lock(state->lock, 0)) {
-            release_GIL(state);
+            Py_BEGIN_ALLOW_THREADS
             PyThread_acquire_lock(state->lock, 1);
-            acquire_GIL(state);
+            Py_END_ALLOW_THREADS
         }
     }
 }
@@ -20605,7 +21084,7 @@ Py_LOCAL_INLINE(void) release_state_lock(PyObject* owner, RE_State* state) {
 }
 
 /* Implements the functionality of ScanObject's search and match methods. */
-Py_LOCAL_INLINE(PyObject*) scanner_search_or_match(ScannerObject* self, BOOL
+Py_LOCAL_INLINE(PyObject*) scanner_search_or_match(ScannerObject* self, bool
   search) {
     RE_State* state;
     PyObject* match;
@@ -20640,13 +21119,16 @@ Py_LOCAL_INLINE(PyObject*) scanner_search_or_match(ScannerObject* self, BOOL
 
             step = state->reverse ? -1 : 1;
             state->text_pos = state->match_pos + step;
-            state->must_advance = FALSE;
+            state->must_advance = false;
         } else
             /* Don't allow 2 contiguous zero-width matches. */
             state->must_advance = state->text_pos == state->match_pos;
-    } else
+    } else {
         /* Internal error. */
+        if (!PyErr_Occurred())
+            set_error(self->status, NULL);
         match = NULL;
+    }
 
     /* Release the state lock. */
     release_state_lock((PyObject*)self, state);
@@ -20656,12 +21138,12 @@ Py_LOCAL_INLINE(PyObject*) scanner_search_or_match(ScannerObject* self, BOOL
 
 /* ScannerObject's 'match' method. */
 static PyObject* scanner_match(ScannerObject* self, PyObject* unused) {
-    return scanner_search_or_match(self, FALSE);
+    return scanner_search_or_match(self, false);
 }
 
 /* ScannerObject's 'search' method. */
 static PyObject* scanner_search(ScannerObject* self, PyObject* unused) {
-    return scanner_search_or_match(self, TRUE);
+    return scanner_search_or_match(self, true);
 }
 
 /* Returns an iterator for a ScannerObject.
@@ -20678,6 +21160,9 @@ static PyObject* scanner_iternext(PyObject* self) {
     PyObject* match;
 
     match = scanner_search((ScannerObject*)self, NULL);
+
+    if (!match)
+        return NULL;
 
     if (match == Py_None) {
         /* No match. */
@@ -20768,20 +21253,18 @@ Py_LOCAL_INLINE(int) decode_concurrent(PyObject* concurrent) {
 }
 
 /* Decodes a 'partial' argument. */
-Py_LOCAL_INLINE(BOOL) decode_partial(PyObject* partial) {
+Py_LOCAL_INLINE(int) decode_partial(PyObject* partial) {
     Py_ssize_t value;
 
     if (partial == Py_False)
-        return FALSE;
+        return false;
 
     if (partial == Py_True)
-        return TRUE;
+        return true;
 
     value = PyLong_AsLong(partial);
-    if (value == -1 && PyErr_Occurred()) {
-        PyErr_Clear();
-        return TRUE;
-    }
+    if (value == -1 && PyErr_Occurred())
+        return -1;
 
     return value != 0;
 }
@@ -20799,7 +21282,13 @@ Py_LOCAL_INLINE(Py_ssize_t) decode_timeout(PyObject* timeout) {
         return RE_BAD_TIMEOUT;
     }
 
-    return value >= 0.0 ? (Py_ssize_t)(value * CLOCKS_PER_SEC) : RE_NO_TIMEOUT;
+    if (value < 0.0)
+        return 0;
+
+    if (value > PY_SSIZE_T_MAX / (double)CLOCKS_PER_SEC)
+        return RE_NO_TIMEOUT;
+
+    return (Py_ssize_t)(value * CLOCKS_PER_SEC);
 }
 
 /* Creates a new ScannerObject. */
@@ -20811,12 +21300,12 @@ static PyObject* pattern_scanner(PatternObject* pattern, PyObject* args,
     Py_ssize_t end;
     int conc;
     Py_ssize_t tim;
-    BOOL part;
+    int part;
 
     PyObject* string;
     PyObject* pos = Py_None;
     PyObject* endpos = Py_None;
-    Py_ssize_t overlapped = FALSE;
+    Py_ssize_t overlapped = false;
     PyObject* concurrent = Py_None;
     PyObject* timeout = Py_None;
     PyObject* partial = Py_False;
@@ -20843,6 +21332,8 @@ static PyObject* pattern_scanner(PatternObject* pattern, PyObject* args,
         return NULL;
 
     part = decode_partial(partial);
+    if (part < 0)
+        return NULL;
 
     /* Create a scanner object. */
     self = PyObject_NEW(ScannerObject, &Scanner_Type);
@@ -20855,7 +21346,7 @@ static PyObject* pattern_scanner(PatternObject* pattern, PyObject* args,
 
     /* The MatchObject, and therefore repeated captures, will be visible. */
     if (!state_init(&self->state, pattern, string, start, end, overlapped != 0,
-      conc, part, TRUE, TRUE, FALSE, tim)) {
+      conc, part, true, true, false, tim)) {
         Py_DECREF(self);
         return NULL;
     }
@@ -20892,7 +21383,7 @@ Py_LOCAL_INLINE(PyObject*) next_split_part(SplitterObject* self) {
 
     if (self->index == 0) {
         if (self->split_count < self->maxsplit) {
-            self->status = do_match(state, TRUE);
+            self->status = do_match(state, true);
             if (self->status < 0)
                 goto error;
 
@@ -20931,7 +21422,7 @@ no_match:
         }
     } else {
         /* Add group. */
-        result = state_get_group(state, self->index, state->string, FALSE);
+        result = state_get_group(state, self->index, state->string, false);
         if (!result)
             goto error;
     }
@@ -21068,6 +21559,9 @@ Py_LOCAL_INLINE(Py_ssize_t) index_to_integer(PyObject* item) {
         PyObject* int_obj;
 
         characters = PyBytes_AsString(item);
+        if (!characters)
+            return -1;
+
         int_obj = PyLong_FromString(characters, NULL, 0);
         if (!int_obj)
             goto error;
@@ -21094,7 +21588,7 @@ Py_LOCAL_INLINE(Py_ssize_t) capture_length(CaptureObject* self) {
     if (self->group_index == 0)
         return 1;
 
-    match = *self->match_indirect;
+    match = self->match;
     group = &match->groups[self->group_index - 1];
 
     return (Py_ssize_t)group->count;
@@ -21111,7 +21605,7 @@ static PyObject* capture_getitem(CaptureObject* self, PyObject* item) {
     if (index == -1 && PyErr_Occurred())
         return NULL;
 
-    match = *self->match_indirect;
+    match = self->match;
 
     if (self->group_index == 0) {
         if (index < 0)
@@ -21165,6 +21659,7 @@ static void capture_dealloc(PyObject* self_) {
     CaptureObject* self;
 
     self = (CaptureObject*)self_;
+    Py_DECREF(self->match);
     PyObject_DEL(self);
 }
 
@@ -21176,9 +21671,12 @@ static PyObject* capture_str(PyObject* self_) {
     PyObject* result;
 
     self = (CaptureObject*)self_;
-    match = *self->match_indirect;
+    match = self->match;
 
-    default_value = PySequence_GetSlice(match->string, 0, 0);
+    default_value = PySequence_GetSlice(match->substring, 0, 0);
+    if (!default_value)
+        return NULL;
+
     result = match_get_group_by_index(match, self->group_index, default_value);
     Py_DECREF(default_value);
 
@@ -21237,8 +21735,8 @@ Py_LOCAL_INLINE(PyObject*) pattern_splitter(PatternObject* pattern, PyObject*
 
     /* The MatchObject, and therefore repeated captures, will not be visible.
      */
-    if (!state_init(&self->state, pattern, string, 0, PY_SSIZE_T_MAX, FALSE,
-      conc, FALSE, TRUE, FALSE, FALSE, tim)) {
+    if (!state_init(&self->state, pattern, string, 0, PY_SSIZE_T_MAX, false,
+      conc, false, true, false, false, tim)) {
         Py_DECREF(self);
         return NULL;
     }
@@ -21254,13 +21752,13 @@ Py_LOCAL_INLINE(PyObject*) pattern_splitter(PatternObject* pattern, PyObject*
 
 /* Implements the functionality of PatternObject's search and match methods. */
 Py_LOCAL_INLINE(PyObject*) pattern_search_or_match(PatternObject* self,
-  PyObject* args, PyObject* kwargs, char* args_desc, BOOL search, BOOL
+  PyObject* args, PyObject* kwargs, char* args_desc, bool search, bool
   match_all) {
     Py_ssize_t start;
     Py_ssize_t end;
     int conc;
     Py_ssize_t tim;
-    BOOL part;
+    int part;
     RE_State state;
     int status;
     PyObject* match;
@@ -21279,23 +21777,23 @@ Py_LOCAL_INLINE(PyObject*) pattern_search_or_match(PatternObject* self,
      */
     Py_ssize_t arg_count;
     if (args && !kwargs && PyTuple_CheckExact(args))
-        arg_count = PyTuple_GET_SIZE(args);
+        arg_count = PyTuple_Size(args);
     else
         arg_count = -1;
 
     if (1 <= arg_count && arg_count <= 5) {
-        /* PyTuple_GET_ITEM borrows the reference. */
-        string = PyTuple_GET_ITEM(args, 0);
+        /* PyTuple_GetItem borrows the reference. */
+        string = PyTuple_GetItem(args, 0);
         if (arg_count >= 2)
-            pos = PyTuple_GET_ITEM(args, 1);
+            pos = PyTuple_GetItem(args, 1);
         if (arg_count >= 3)
-            endpos = PyTuple_GET_ITEM(args, 2);
+            endpos = PyTuple_GetItem(args, 2);
         if (arg_count >= 4)
-            concurrent = PyTuple_GET_ITEM(args, 3);
+            concurrent = PyTuple_GetItem(args, 3);
         if (arg_count >= 5)
-            partial = PyTuple_GET_ITEM(args, 4);
+            partial = PyTuple_GetItem(args, 4);
         if (arg_count >= 6)
-            timeout = PyTuple_GET_ITEM(args, 5);
+            timeout = PyTuple_GetItem(args, 5);
     } else if (!PyArg_ParseTupleAndKeywords(args, kwargs, args_desc, kwlist,
       &string, &pos, &endpos, &concurrent, &partial, &timeout))
         return NULL;
@@ -21317,10 +21815,12 @@ Py_LOCAL_INLINE(PyObject*) pattern_search_or_match(PatternObject* self,
         return NULL;
 
     part = decode_partial(partial);
+    if (part < 0)
+        return NULL;
 
     /* The MatchObject, and therefore repeated captures, will be visible. */
-    if (!state_init(&state, self, string, start, end, FALSE, conc, part, FALSE,
-      TRUE, match_all, tim))
+    if (!state_init(&state, self, string, start, end, false, conc, part, false,
+      true, match_all, tim))
         return NULL;
 
     status = do_match(&state, search);
@@ -21339,37 +21839,37 @@ Py_LOCAL_INLINE(PyObject*) pattern_search_or_match(PatternObject* self,
 /* PatternObject's 'match' method. */
 static PyObject* pattern_match(PatternObject* self, PyObject* args, PyObject*
   kwargs) {
-    return pattern_search_or_match(self, args, kwargs, "O|OOOOO:match", FALSE,
-      FALSE);
+    return pattern_search_or_match(self, args, kwargs, "O|OOOOO:match", false,
+      false);
 }
 
 /* PatternObject's 'fullmatch' method. */
 static PyObject* pattern_fullmatch(PatternObject* self, PyObject* args,
   PyObject* kwargs) {
     return pattern_search_or_match(self, args, kwargs, "O|OOOOO:fullmatch",
-      FALSE, TRUE);
+      false, true);
 }
 
 /* PatternObject's 'search' method. */
 static PyObject* pattern_search(PatternObject* self, PyObject* args, PyObject*
   kwargs) {
-    return pattern_search_or_match(self, args, kwargs, "O|OOOOO:search", TRUE,
-      FALSE);
+    return pattern_search_or_match(self, args, kwargs, "O|OOOOO:search", true,
+      false);
 }
 
 /* Gets the limits of the matching. */
-Py_LOCAL_INLINE(BOOL) get_limits(PyObject* pos, PyObject* endpos, Py_ssize_t
+Py_LOCAL_INLINE(bool) get_limits(PyObject* pos, PyObject* endpos, Py_ssize_t
   length, Py_ssize_t* start, Py_ssize_t* end) {
     Py_ssize_t s;
     Py_ssize_t e;
 
     s = as_string_index(pos, 0);
     if (s == -1 && PyErr_Occurred())
-        return FALSE;
+        return false;
 
     e = as_string_index(endpos, PY_SSIZE_T_MAX);
     if (e == -1 && PyErr_Occurred())
-        return FALSE;
+        return false;
 
     /* Adjust boundaries. */
     if (s < 0)
@@ -21389,7 +21889,7 @@ Py_LOCAL_INLINE(BOOL) get_limits(PyObject* pos, PyObject* endpos, Py_ssize_t
     *start = s;
     *end = e;
 
-    return TRUE;
+    return true;
 }
 
 /* Gets a replacement item from the replacement list.
@@ -21463,18 +21963,18 @@ Py_LOCAL_INLINE(PyObject*) pattern_subx(PatternObject* self, PyObject*
     RE_StringInfo str_info;
     Py_ssize_t start;
     Py_ssize_t end;
-    BOOL is_callable = FALSE;
+    bool is_callable = false;
     PyObject* replacement = NULL;
-    BOOL is_literal = FALSE;
-    BOOL is_format = FALSE;
-    BOOL is_template = FALSE;
+    bool is_literal = false;
+    bool is_format = false;
+    bool is_template = false;
     RE_State state;
     RE_JoinInfo join_info;
     Py_ssize_t sub_count;
     Py_ssize_t last_pos;
     PyObject* item;
     MatchObject* match;
-    BOOL built_capture = FALSE;
+    bool built_capture = false;
     PyObject* args = NULL;
     PyObject* kwargs = NULL;
     Py_ssize_t end_pos;
@@ -21518,7 +22018,7 @@ Py_LOCAL_INLINE(PyObject*) pattern_subx(PatternObject* self, PyObject*
     /* sub/subn takes either a function or a string template. */
     if (PyCallable_Check(str_template)) {
         /* It's callable. */
-        is_callable = TRUE;
+        is_callable = true;
 
         replacement = str_template;
         Py_INCREF(replacement);
@@ -21533,13 +22033,13 @@ Py_LOCAL_INLINE(PyObject*) pattern_subx(PatternObject* self, PyObject*
         literal_length = check_replacement_string(str_template, '{');
         if (literal_length > 0) {
             /* It's a literal. */
-            is_literal = TRUE;
+            is_literal = true;
 
             replacement = str_template;
             Py_INCREF(replacement);
         } else if (literal_length < 0) {
             /* It isn't a literal, so get the 'format' method. */
-            is_format = TRUE;
+            is_format = true;
 
             replacement = PyObject_GetAttrString(str_template, "format");
             if (!replacement) {
@@ -21558,15 +22058,15 @@ Py_LOCAL_INLINE(PyObject*) pattern_subx(PatternObject* self, PyObject*
         literal_length = check_replacement_string(str_template, '\\');
         if (literal_length > 0) {
             /* It's a literal. */
-            is_literal = TRUE;
+            is_literal = true;
 
             replacement = str_template;
             Py_INCREF(replacement);
         } else if (literal_length < 0 ) {
             /* It isn't a literal, so hand it over to the template compiler. */
-            is_template = TRUE;
+            is_template = true;
 
-            replacement = call("regex.regex", "_compile_replacement_helper",
+            replacement = call("regex._main", "_compile_replacement_helper",
               PyTuple_Pack(2, self, str_template));
             if (!replacement) {
                 release_buffer(&str_info);
@@ -21578,9 +22078,9 @@ Py_LOCAL_INLINE(PyObject*) pattern_subx(PatternObject* self, PyObject*
     /* The MatchObject, and therefore repeated captures, will be visible only
      * if the replacement is callable or subf is used.
      */
-    if (!state_init_2(&state, self, string, &str_info, start, end, FALSE,
-      concurrent, FALSE, FALSE, is_callable || (sub_type & RE_SUBF) != 0,
-      FALSE, timeout)) {
+    if (!state_init_2(&state, self, string, &str_info, start, end, false,
+      concurrent, false, false, is_callable || (sub_type & RE_SUBF) != 0,
+      false, timeout)) {
         release_buffer(&str_info);
         Py_XDECREF(replacement);
         return NULL;
@@ -21593,7 +22093,7 @@ Py_LOCAL_INLINE(PyObject*) pattern_subx(PatternObject* self, PyObject*
     while (sub_count < maxsub) {
         int status;
 
-        status = do_match(&state, TRUE);
+        status = do_match(&state, true);
         if (status < 0)
             goto error;
 
@@ -21633,33 +22133,65 @@ Py_LOCAL_INLINE(PyObject*) pattern_subx(PatternObject* self, PyObject*
             if (!match)
                 goto error;
 
-            /* We'll build the args and kwargs the first time. They'll be using
-             * capture objects which refer to the match object indirectly; this
-             * means that args and kwargs can be reused with different match
-             * objects.
+            /* We'll build the args and kwargs the first time. They'll contain
+             * capture objects that refer to the match object; this means that
+             * args and kwargs can be reused with different match objects.
              */
-            if (!built_capture) {
-                /* The args are a tuple of the capture group matches. */
-                args = PyTuple_New((Py_ssize_t)match->group_count + 1);
+            if (built_capture) {
+                Py_ssize_t i;
+                PyObject* value;
+
+                for (i = 0; i < PyTuple_GET_SIZE(args); i++)
+                    set_capture_match(PyTuple_GetItem(args, i), match);
+
+                i = 0;
+                while (PyDict_Next(kwargs, &i, NULL, &value))
+                    set_capture_match(value, match);
+            } else {
+                PyObject* list;
+
+                list = PyList_New(0);
+                if (!list) {
+                    Py_DECREF(match);
+                    goto error;
+                }
+
+                for (g = 0; g < match->group_count + 1; g++) {
+                    PyObject* capture;
+                    int status;
+
+                    capture = make_capture_object(match, (Py_ssize_t)g);
+                    if (!capture) {
+                        Py_DECREF(list);
+                        Py_DECREF(match);
+                        goto error;
+                    }
+
+                    status = PyList_Append(list, capture);
+                    Py_DECREF(capture);
+                    if (status != 0) {
+                        Py_DECREF(list);
+                        Py_DECREF(match);
+                        goto error;
+                    }
+                }
+
+                args = PyList_AsTuple(list);
+                Py_DECREF(list);
                 if (!args) {
                     Py_DECREF(match);
                     goto error;
                 }
 
-                for (g = 0; g < match->group_count + 1; g++)
-                    /* PyTuple_SetItem borrows the reference. */
-                    PyTuple_SetItem(args, (Py_ssize_t)g,
-                      make_capture_object(&match, (Py_ssize_t)g));
-
                 /* The kwargs are a dict of the named capture group matches. */
-                kwargs = make_capture_dict(match, &match);
+                kwargs = make_capture_dict(match);
                 if (!kwargs) {
                     Py_DECREF(args);
                     Py_DECREF(match);
                     goto error;
                 }
 
-                built_capture = TRUE;
+                built_capture = true;
             }
 
             /* Call the 'format' method. */
@@ -21979,8 +22511,8 @@ static PyObject* pattern_split(PatternObject* self, PyObject* args, PyObject*
 
     /* The MatchObject, and therefore repeated captures, will not be visible.
      */
-    if (!state_init(&state, self, string, 0, PY_SSIZE_T_MAX, FALSE, conc,
-      FALSE, FALSE, FALSE, FALSE, tim))
+    if (!state_init(&state, self, string, 0, PY_SSIZE_T_MAX, false, conc,
+      false, false, false, false, tim))
         return NULL;
 
     list = PyList_New(0);
@@ -21998,7 +22530,7 @@ static PyObject* pattern_split(PatternObject* self, PyObject* args, PyObject*
 
     last_pos = start_pos;
     while (split_count < maxsplit) {
-        status = do_match(&state, TRUE);
+        status = do_match(&state, true);
         if (status < 0)
             goto error;
 
@@ -22021,7 +22553,7 @@ static PyObject* pattern_split(PatternObject* self, PyObject* args, PyObject*
 
         /* Add groups (if any). */
         for (g = 1; g <= self->public_group_count; g++) {
-            item = state_get_group(&state, (Py_ssize_t)g, string, FALSE);
+            item = state_get_group(&state, (Py_ssize_t)g, string, false);
             if (!item)
                 goto error;
 
@@ -22085,7 +22617,7 @@ static PyObject* pattern_findall(PatternObject* self, PyObject* args, PyObject*
     PyObject* string;
     PyObject* pos = Py_None;
     PyObject* endpos = Py_None;
-    Py_ssize_t overlapped = FALSE;
+    Py_ssize_t overlapped = false;
     PyObject* concurrent = Py_None;
     PyObject* timeout = Py_None;
     static char* kwlist[] = { "string", "pos", "endpos", "overlapped",
@@ -22113,7 +22645,7 @@ static PyObject* pattern_findall(PatternObject* self, PyObject* args, PyObject*
     /* The MatchObject, and therefore repeated captures, will not be visible.
      */
     if (!state_init(&state, self, string, start, end, overlapped != 0, conc,
-      FALSE, FALSE, FALSE, FALSE, tim))
+      false, false, false, false, tim))
         return NULL;
 
     list = PyList_New(0);
@@ -22127,7 +22659,7 @@ static PyObject* pattern_findall(PatternObject* self, PyObject* args, PyObject*
       state.slice_end) {
         PyObject* item;
 
-        status = do_match(&state, TRUE);
+        status = do_match(&state, true);
         if (status < 0)
             goto error;
 
@@ -22149,7 +22681,7 @@ static PyObject* pattern_findall(PatternObject* self, PyObject* args, PyObject*
                 goto error;
             break;
         case 1:
-            item = state_get_group(&state, 1, string, TRUE);
+            item = state_get_group(&state, 1, string, true);
             if (!item)
                 goto error;
             break;
@@ -22161,7 +22693,7 @@ static PyObject* pattern_findall(PatternObject* self, PyObject* args, PyObject*
             for (g = 0; g < self->public_group_count; g++) {
                 PyObject* o;
 
-                o = state_get_group(&state, (Py_ssize_t)g + 1, string, TRUE);
+                o = state_get_group(&state, (Py_ssize_t)g + 1, string, true);
                 if (!o) {
                     Py_DECREF(item);
                     goto error;
@@ -22181,7 +22713,7 @@ static PyObject* pattern_findall(PatternObject* self, PyObject* args, PyObject*
         if (state.overlapped) {
             /* Advance one character. */
             state.text_pos = state.match_pos + step;
-            state.must_advance = FALSE;
+            state.must_advance = false;
         } else
             /* Don't allow 2 contiguous zero-width matches. */
             state.must_advance = state.text_pos == state.match_pos;
@@ -22261,6 +22793,10 @@ PyDoc_STRVAR(pattern_match_doc,
     "match(string, pos=None, endpos=None, concurrent=None, timeout=None) --> MatchObject or None.\n\
     Match zero or more characters at the beginning of the string.");
 
+PyDoc_STRVAR(pattern_prefixmatch_doc,
+    "prefixmatch(string, pos=None, endpos=None, concurrent=None, timeout=None) --> MatchObject or None.\n\
+    Match zero or more characters at the beginning of the string. Alias of match()");
+
 PyDoc_STRVAR(pattern_fullmatch_doc,
     "fullmatch(string, pos=None, endpos=None, concurrent=None, timeout=None) --> MatchObject or None.\n\
     Match zero or more characters against all of the string.");
@@ -22322,6 +22858,8 @@ PyDoc_STRVAR(pattern_scanner_doc,
 static PyMethodDef pattern_methods[] = {
     {"match", (PyCFunction)pattern_match, METH_VARARGS|METH_KEYWORDS,
       pattern_match_doc},
+    {"prefixmatch", (PyCFunction)pattern_match, METH_VARARGS|METH_KEYWORDS,
+      pattern_prefixmatch_doc},
     {"fullmatch", (PyCFunction)pattern_fullmatch, METH_VARARGS|METH_KEYWORDS,
       pattern_fullmatch_doc},
     {"search", (PyCFunction)pattern_search, METH_VARARGS|METH_KEYWORDS,
@@ -22442,51 +22980,51 @@ static RE_FlagName flag_names[] = {
 };
 
 /* Appends a string to a list. */
-Py_LOCAL_INLINE(BOOL) append_string(PyObject* list, char* string) {
+Py_LOCAL_INLINE(bool) append_string(PyObject* list, char* string) {
     PyObject* item;
     int status;
 
     item = Py_BuildValue("U", string);
     if (!item)
-        return FALSE;
+        return false;
 
     status = PyList_Append(list, item);
     Py_DECREF(item);
     if (status < 0)
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Appends a (decimal) integer to a list. */
-Py_LOCAL_INLINE(BOOL) append_integer(PyObject* list, Py_ssize_t value) {
+Py_LOCAL_INLINE(bool) append_integer(PyObject* list, Py_ssize_t value) {
     PyObject* int_obj;
     PyObject* repr_obj;
     int status;
 
     int_obj = Py_BuildValue("n", value);
     if (!int_obj)
-        return FALSE;
+        return false;
 
     repr_obj = PyObject_Repr(int_obj);
     Py_DECREF(int_obj);
     if (!repr_obj)
-        return FALSE;
+        return false;
 
     status = PyList_Append(list, repr_obj);
     Py_DECREF(repr_obj);
     if (status < 0)
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Packs the code list that's needed for pickling. */
 Py_LOCAL_INLINE(PyObject*) pack_code_list(RE_CODE* code, Py_ssize_t code_len) {
     Py_ssize_t max_size;
-    RE_UINT8* packed;
+    uint8_t* packed;
     Py_ssize_t count;
-    RE_UINT32 value;
+    uint32_t value;
     Py_ssize_t i;
     PyObject* packed_code_list;
 
@@ -22496,29 +23034,32 @@ Py_LOCAL_INLINE(PyObject*) pack_code_list(RE_CODE* code, Py_ssize_t code_len) {
      */
     max_size = code_len * 5 + (Py_ssize_t)((sizeof(Py_ssize_t) * 8) + 6) / 7;
 
-    packed = (RE_UINT8*)re_alloc((size_t)max_size);
+    packed = (uint8_t*)re_alloc((size_t)max_size);
+    if (!packed)
+        return NULL;
+
     count = 0;
 
     /* Store the length of the code list. */
-    value = (RE_UINT32)code_len;
+    value = (uint32_t)code_len;
 
     while (value >= 0x80) {
-        packed[count++] = 0x80 | (RE_UINT8)(value & 0x7F);
+        packed[count++] = 0x80 | (uint8_t)(value & 0x7F);
         value >>= 7;
     }
 
-    packed[count++] = (RE_UINT8)value;
+    packed[count++] = (uint8_t)value;
 
     /* Store each of the elements of the code list. */
     for (i = 0; i < code_len; i++) {
-        value = (RE_UINT32)code[i];
+        value = (uint32_t)code[i];
 
         while (value >= 0x80) {
-            packed[count++] = 0x80 | (RE_UINT8)(value & 0x7F);
+            packed[count++] = 0x80 | (uint8_t)(value & 0x7F);
             value >>= 7;
         }
 
-        packed[count++] = (RE_UINT8)value;
+        packed[count++] = (uint8_t)value;
     }
 
     packed_code_list = PyBytes_FromStringAndSize((const char *)packed, count);
@@ -22530,9 +23071,9 @@ Py_LOCAL_INLINE(PyObject*) pack_code_list(RE_CODE* code, Py_ssize_t code_len) {
 /* Unpacks the code list that's needed for pickling. */
 Py_LOCAL_INLINE(PyObject*) unpack_code_list(PyObject* packed) {
     PyObject* code_list;
-    RE_UINT8* packed_data;
+    uint8_t* packed_data;
     Py_ssize_t index;
-    RE_UINT32 value;
+    uint32_t value;
     int shift;
     size_t count;
 
@@ -22540,7 +23081,10 @@ Py_LOCAL_INLINE(PyObject*) unpack_code_list(PyObject* packed) {
     if (!code_list)
         return NULL;
 
-    packed_data = (RE_UINT8*)PyBytes_AsString(packed);
+    packed_data = (uint8_t*)PyBytes_AsString(packed);
+    if (!packed_data)
+        goto error;
+
     index = 0;
 
     /* Unpack the length of the code list. */
@@ -22548,11 +23092,11 @@ Py_LOCAL_INLINE(PyObject*) unpack_code_list(PyObject* packed) {
     shift = 0;
 
     while (packed_data[index] >= 0x80) {
-        value |= (RE_UINT32)(packed_data[index++] & 0x7F) << shift;
+        value |= (uint32_t)(packed_data[index++] & 0x7F) << shift;
         shift += 7;
     }
 
-    value |= (RE_UINT32)packed_data[index++] << shift;
+    value |= (uint32_t)packed_data[index++] << shift;
     count = (size_t)value;
 
     /* Unpack each of the elements of the code list. */
@@ -22564,11 +23108,11 @@ Py_LOCAL_INLINE(PyObject*) unpack_code_list(PyObject* packed) {
         shift = 0;
 
         while (packed_data[index] >= 0x80) {
-            value |= (RE_UINT32)(packed_data[index++] & 0x7F) << shift;
+            value |= (uint32_t)(packed_data[index++] & 0x7F) << shift;
             shift += 7;
         }
 
-        value |= (RE_UINT32)packed_data[index++] << shift;
+        value |= (uint32_t)packed_data[index++] << shift;
         obj = PyLong_FromSize_t((size_t)value);
         if (!obj)
             goto error;
@@ -22833,7 +23377,7 @@ static PyTypeObject Pattern_Type = {
  * exit. These need to be removed.
  */
 Py_LOCAL_INLINE(void) skip_one_way_branches(PatternObject* pattern) {
-    BOOL modified;
+    bool modified;
 
     /* If a node refers to a 1-way branch then make the former refer to the
      * latter's destination. Repeat until they're all done.
@@ -22841,7 +23385,7 @@ Py_LOCAL_INLINE(void) skip_one_way_branches(PatternObject* pattern) {
     do {
         size_t i;
 
-        modified = FALSE;
+        modified = false;
 
         for (i = 0; i < pattern->node_count; i++) {
             RE_Node* node;
@@ -22854,7 +23398,7 @@ Py_LOCAL_INLINE(void) skip_one_way_branches(PatternObject* pattern) {
             if (next && next->op == RE_OP_BRANCH &&
               !next->nonstring.next_2.node) {
                 node->next_1.node = next->next_1.node;
-                modified = TRUE;
+                modified = true;
             }
 
             /* Check the second destination. */
@@ -22862,7 +23406,7 @@ Py_LOCAL_INLINE(void) skip_one_way_branches(PatternObject* pattern) {
             if (next && next->op == RE_OP_BRANCH &&
               !next->nonstring.next_2.node) {
                 node->nonstring.next_2.node = next->next_1.node;
-                modified = TRUE;
+                modified = true;
             }
 
             /* Check the true branch for CONDITIONAL. */
@@ -22870,7 +23414,7 @@ Py_LOCAL_INLINE(void) skip_one_way_branches(PatternObject* pattern) {
             if (next && next->op == RE_OP_BRANCH &&
               !next->nonstring.true_node) {
                 node->nonstring.true_node = next->next_1.node;
-                modified = TRUE;
+                modified = true;
             }
         }
     } while (modified);
@@ -22899,7 +23443,7 @@ Py_LOCAL_INLINE(void) CheckStack_fini(RE_CheckStack* stack) {
 }
 
 /* Pushes an item onto a check stack. */
-Py_LOCAL_INLINE(BOOL) CheckStack_push(RE_CheckStack* stack, RE_Node* node,
+Py_LOCAL_INLINE(bool) CheckStack_push(RE_CheckStack* stack, RE_Node* node,
   RE_STATUS_T result) {
     RE_Check* check;
 
@@ -22913,8 +23457,10 @@ Py_LOCAL_INLINE(BOOL) CheckStack_push(RE_CheckStack* stack, RE_Node* node,
 
         new_items = (RE_Check*)PyMem_Realloc(stack->items, new_capacity *
           sizeof(RE_Check));
-        if (!new_items)
-            return FALSE;
+        if (!new_items) {
+            PyErr_NoMemory();
+            return false;
+        }
 
         stack->capacity = new_capacity;
         stack->items = new_items;
@@ -22924,7 +23470,7 @@ Py_LOCAL_INLINE(BOOL) CheckStack_push(RE_CheckStack* stack, RE_Node* node,
     check->node = node;
     check->result = result;
 
-    return TRUE;
+    return true;
 }
 
 /* Pops an item off a check stack. Returns NULL if the stack is empty. */
@@ -22933,13 +23479,14 @@ Py_LOCAL_INLINE(RE_Check*) CheckStack_pop(RE_CheckStack* stack) {
 }
 
 /* Adds guards to repeats which are followed by a reference to a group. */
-Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
+Py_LOCAL_INLINE(bool) add_repeat_guards(PatternObject* pattern, RE_Node*
   start_node) {
     RE_CheckStack stack;
 
     CheckStack_init(&stack);
 
-    CheckStack_push(&stack, start_node, RE_STATUS_NEITHER);
+    if (!CheckStack_push(&stack, start_node, RE_STATUS_NEITHER))
+        goto error;
 
     for (;;) {
         RE_Check* check;
@@ -22960,8 +23507,8 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
             {
                 RE_Node* branch_1;
                 RE_Node* branch_2;
-                BOOL visited_branch_1;
-                BOOL visited_branch_2;
+                bool visited_branch_1;
+                bool visited_branch_2;
 
                 branch_1 = node->next_1.node;
                 branch_2 = node->nonstring.next_2.node;
@@ -22980,11 +23527,16 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
                     node->status |= RE_STATUS_VISITED_AG | max_status_3(result,
                       branch_1_result, branch_2_result);
                 } else {
-                    CheckStack_push(&stack, node, result);
-                    if (!visited_branch_2)
-                        CheckStack_push(&stack, branch_2, RE_STATUS_NEITHER);
-                    if (!visited_branch_1)
-                        CheckStack_push(&stack, branch_1, RE_STATUS_NEITHER);
+                    if (!CheckStack_push(&stack, node, result))
+                        goto error;
+                    if (!visited_branch_2) {
+                        if (!CheckStack_push(&stack, branch_2, RE_STATUS_NEITHER))
+                            goto error;
+                    }
+                    if (!visited_branch_1) {
+                        if (!CheckStack_push(&stack, branch_1, RE_STATUS_NEITHER))
+                            goto error;
+                    }
                 }
                 break;
             }
@@ -22995,11 +23547,11 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
             case RE_OP_GREEDY_REPEAT:
             case RE_OP_LAZY_REPEAT:
             {
-                BOOL limited;
+                bool limited;
                 RE_Node* body;
                 RE_Node* tail;
-                BOOL visited_body;
-                BOOL visited_tail;
+                bool visited_body;
+                bool visited_tail;
 
                 limited = ~node->values[2] != 0;
 
@@ -23031,15 +23583,20 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
                     node->status |= RE_STATUS_VISITED_AG | max_status_3(result,
                       body_result, tail_result);
                 } else {
-                    CheckStack_push(&stack, node, result);
+                                        if (!CheckStack_push(&stack, node, result))
+                                                goto error;
                     if (!visited_tail)
-                        CheckStack_push(&stack, tail, RE_STATUS_NEITHER);
+                                                if (!CheckStack_push(&stack, tail,
+                                                    RE_STATUS_NEITHER))
+                                                        goto error;
                     if (!visited_body) {
                         if (limited)
                             body->status |= RE_STATUS_VISITED_AG |
                               RE_STATUS_LIMITED;
                         else
-                            CheckStack_push(&stack, body, RE_STATUS_NEITHER);
+                                                        if (!CheckStack_push(&stack, body,
+                                                            RE_STATUS_NEITHER))
+                                                                goto error;
                     }
                 }
                 break;
@@ -23048,13 +23605,13 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
             case RE_OP_LAZY_REPEAT_ONE:
             {
                 RE_Node* tail;
-                BOOL visited_tail;
+                bool visited_tail;
 
                 tail = node->next_1.node;
                 visited_tail = (tail->status & RE_STATUS_VISITED_AG);
 
                 if (visited_tail) {
-                    BOOL limited;
+                    bool limited;
                     RE_STATUS_T tail_result;
                     RE_RepeatInfo* repeat_info;
 
@@ -23079,8 +23636,10 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
                     node->status |= RE_STATUS_VISITED_AG | max_status_3(result,
                       RE_STATUS_REPEAT, tail_result);
                 } else {
-                    CheckStack_push(&stack, node, result);
-                    CheckStack_push(&stack, tail, RE_STATUS_NEITHER);
+                    if (!CheckStack_push(&stack, node, result))
+                        goto error;
+                    if (!CheckStack_push(&stack, tail, RE_STATUS_NEITHER))
+                        goto error;
                 }
                 break;
             }
@@ -23088,8 +23647,8 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
             {
                 RE_Node* branch_1;
                 RE_Node* branch_2;
-                BOOL visited_branch_1;
-                BOOL visited_branch_2;
+                bool visited_branch_1;
+                bool visited_branch_2;
 
                 branch_1 = node->next_1.node;
                 branch_2 = node->nonstring.next_2.node;
@@ -23108,11 +23667,16 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
                     node->status |= RE_STATUS_VISITED_AG | max_status_4(result,
                       branch_1_result, branch_2_result, RE_STATUS_REF);
                 } else {
-                    CheckStack_push(&stack, node, result);
+                                        if (!CheckStack_push(&stack, node, result))
+                                                goto error;
                     if (!visited_branch_2)
-                        CheckStack_push(&stack, branch_2, RE_STATUS_NEITHER);
+                                                if (!CheckStack_push(&stack, branch_2,
+                                                    RE_STATUS_NEITHER))
+                                                        goto error;
                     if (!visited_branch_1)
-                        CheckStack_push(&stack, branch_1, RE_STATUS_NEITHER);
+                                                if (!CheckStack_push(&stack, branch_1,
+                                                    RE_STATUS_NEITHER))
+                                                        goto error;
                 }
                 break;
             }
@@ -23124,7 +23688,7 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
             case RE_OP_REF_GROUP_REV:
             {
                 RE_Node* tail;
-                BOOL visited_tail;
+                bool visited_tail;
 
                 tail = node->next_1.node;
                 visited_tail = (tail->status & RE_STATUS_VISITED_AG);
@@ -23132,8 +23696,10 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
                 if (visited_tail)
                     node->status |= RE_STATUS_VISITED_AG | RE_STATUS_REF;
                 else {
-                    CheckStack_push(&stack, node, result);
-                    CheckStack_push(&stack, tail, RE_STATUS_NEITHER);
+                    if (!CheckStack_push(&stack, node, result))
+                        goto error;
+                    if (!CheckStack_push(&stack, tail, RE_STATUS_NEITHER))
+                        goto error;
                 }
                 break;
             }
@@ -23143,7 +23709,7 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
             default:
             {
                 RE_Node* tail;
-                BOOL visited_tail;
+                bool visited_tail;
                 RE_STATUS_T tail_result;
 
                 tail = node->next_1.node;
@@ -23160,8 +23726,10 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
                       RE_STATUS_REF);
                     node->status |= RE_STATUS_VISITED_AG | tail_result;
                 } else {
-                    CheckStack_push(&stack, node, result);
-                    CheckStack_push(&stack, node->next_1.node, result);
+                    if (!CheckStack_push(&stack, node, result))
+                        goto error;
+                    if (!CheckStack_push(&stack, node->next_1.node, result))
+                        goto error;
                 }
                 break;
             }
@@ -23171,21 +23739,25 @@ Py_LOCAL_INLINE(RE_STATUS_T) add_repeat_guards(PatternObject* pattern, RE_Node*
 
     CheckStack_fini(&stack);
 
-    return start_node->status & (RE_STATUS_REPEAT | RE_STATUS_REF);
+    return true;
+
+error:
+    CheckStack_fini(&stack);
+    return false;
 }
 
 /* Adds an index to a node's values unless it's already present.
  *
  * 'offset' is the offset of the index count within the values.
  */
-Py_LOCAL_INLINE(BOOL) add_index(RE_Node* node, size_t offset, size_t index) {
+Py_LOCAL_INLINE(bool) add_index(RE_Node* node, size_t offset, size_t index) {
     size_t index_count;
     size_t first_index;
     size_t i;
     RE_CODE* new_values;
 
     if (!node)
-        return TRUE;
+        return true;
 
     index_count = node->values[offset];
     first_index = offset + 1;
@@ -23193,70 +23765,146 @@ Py_LOCAL_INLINE(BOOL) add_index(RE_Node* node, size_t offset, size_t index) {
     /* Is the index already present? */
     for (i = 0; i < index_count; i++) {
         if (node->values[first_index + i] == index)
-            return TRUE;
+            return true;
     }
 
     /* Allocate more space for the new index. */
     new_values = re_realloc(node->values, (node->value_count + 1) *
       sizeof(RE_CODE));
     if (!new_values)
-        return FALSE;
+        return false;
 
     ++node->value_count;
     node->values = new_values;
 
     node->values[first_index + node->values[offset]++] = (RE_CODE)index;
 
-    return TRUE;
+    return true;
+}
+
+/* Stores a stack of pending nodes. */
+typedef struct {
+    RE_Node **nodes;
+    size_t capacity;
+    size_t count;
+} PendingNodes;
+
+/* Initialises a pending nodes stack. */
+Py_LOCAL_INLINE(void) PendingNodes_init(PendingNodes* pending_nodes) {
+    pending_nodes->nodes = NULL;
+    pending_nodes->capacity = 0;
+    pending_nodes->count = 0;
+}
+
+/* Finalises a pending nodes stack. */
+Py_LOCAL_INLINE(void) PendingNodes_fini(PendingNodes* pending_nodes) {
+    re_dealloc(pending_nodes->nodes);
+    pending_nodes->nodes = NULL;
+    pending_nodes->capacity = 0;
+    pending_nodes->count = 0;
+}
+
+/* Pushes a node onto the pending nodes stack. */
+Py_LOCAL_INLINE(bool) PendingNodes_push(PendingNodes* pending_nodes, RE_Node* node) {
+    if (!node)
+        return true;
+
+    if (pending_nodes->count >= pending_nodes->capacity) {
+        size_t new_capacity;
+        RE_Node** new_nodes;
+
+        new_capacity = pending_nodes->capacity == 0 ? 4 : pending_nodes->capacity * 2;
+
+        new_nodes = re_realloc(pending_nodes->nodes, new_capacity * sizeof(RE_Node*));
+        if (!new_nodes)
+            return false;
+
+        pending_nodes->nodes = new_nodes;
+        pending_nodes->capacity = new_capacity;
+    }
+
+    pending_nodes->nodes[pending_nodes->count++] = node;
+    return true;
+}
+
+/* Pops a node from a pending nodes stack. */
+Py_LOCAL_INLINE(RE_Node*) PendingNodes_pop(PendingNodes* pending_nodes) {
+    if (pending_nodes->count == 0)
+        return NULL;
+
+    return pending_nodes->nodes[--pending_nodes->count];
 }
 
 /* Records the index of every repeat and fuzzy section within atomic
  * subpatterns and lookarounds.
  */
-Py_LOCAL_INLINE(BOOL) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
-  parent_node, size_t offset, size_t repeat_count, RE_Node* node) {
-    while (node) {
-        if (node->status & RE_STATUS_VISITED_REP)
-            return TRUE;
+Py_LOCAL_INLINE(bool) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
+  parent_node, size_t offset, size_t repeat_count, RE_Node* node, Py_ssize_t timeout_ticks) {
+    PendingNodes pending_nodes;
+    uint16_t check_count;
+    clock_t start_time;
+
+    PendingNodes_init(&pending_nodes);
+    check_count = 0;
+    start_time = clock();
+
+    for (;;) {
+        if (check_count++ == 0) {
+            if (PyErr_CheckSignals()) {
+                set_error(RE_ERROR_CANCELLED, NULL);
+                goto error;
+            }
+
+            if (timeout_ticks != RE_NO_TIMEOUT && clock() - start_time >= timeout_ticks) {
+                set_error(RE_ERROR_TIMED_OUT, NULL);
+                goto error;
+            }
+        }
+
+        if (!node || (node->status & RE_STATUS_VISITED_REP) != 0) {
+            node = PendingNodes_pop(&pending_nodes);
+            if (!node)
+                break;
+            continue;
+        }
 
         node->status |= RE_STATUS_VISITED_REP;
 
         switch (node->op) {
         case RE_OP_BRANCH:
         case RE_OP_GROUP_EXISTS:
-            if (!record_subpattern_repeats_and_fuzzy_sections(parent_node,
-              offset, repeat_count, node->next_1.node))
-                return FALSE;
-            node = node->nonstring.next_2.node;
+            if (!PendingNodes_push(&pending_nodes, node->nonstring.next_2.node))
+                goto error;
+            node = node->next_1.node;
             break;
         case RE_OP_END_FUZZY:
             node = node->next_1.node;
             break;
         case RE_OP_END_GREEDY_REPEAT:
         case RE_OP_END_LAZY_REPEAT:
-            return TRUE;
+            node = PendingNodes_pop(&pending_nodes);
+            break;
         case RE_OP_FUZZY:
             /* Record the fuzzy index. */
             if (!add_index(parent_node, offset, repeat_count +
               node->values[0]))
-                return FALSE;
+                goto error;
             node = node->next_1.node;
             break;
         case RE_OP_GREEDY_REPEAT:
         case RE_OP_LAZY_REPEAT:
             /* Record the repeat index. */
             if (!add_index(parent_node, offset, node->values[0]))
-                return FALSE;
-            if (!record_subpattern_repeats_and_fuzzy_sections(parent_node,
-              offset, repeat_count, node->next_1.node))
-                return FALSE;
-            node = node->nonstring.next_2.node;
+                goto error;
+            if (!PendingNodes_push(&pending_nodes, node->nonstring.next_2.node))
+                goto error;
+            node = node->next_1.node;
             break;
         case RE_OP_GREEDY_REPEAT_ONE:
         case RE_OP_LAZY_REPEAT_ONE:
             /* Record the repeat index. */
             if (!add_index(parent_node, offset, node->values[0]))
-                return FALSE;
+                goto error;
             node = node->next_1.node;
             break;
         default:
@@ -23265,7 +23913,12 @@ Py_LOCAL_INLINE(BOOL) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
         }
     }
 
-    return TRUE;
+    PendingNodes_fini(&pending_nodes);
+    return true;
+
+error:
+    PendingNodes_fini(&pending_nodes);
+    return false;
 }
 
 /* Initialises a node stack. */
@@ -23284,7 +23937,7 @@ Py_LOCAL_INLINE(void) NodeStack_fini(RE_NodeStack* stack) {
 }
 
 /* Pushes an item onto a node stack. */
-Py_LOCAL_INLINE(BOOL) NodeStack_push(RE_NodeStack* stack, RE_Node* node) {
+Py_LOCAL_INLINE(bool) NodeStack_push(RE_NodeStack* stack, RE_Node* node) {
     if (stack->count >= stack->capacity) {
         size_t new_capacity;
         RE_Node** new_items;
@@ -23295,8 +23948,10 @@ Py_LOCAL_INLINE(BOOL) NodeStack_push(RE_NodeStack* stack, RE_Node* node) {
 
         new_items = (RE_Node**)PyMem_Realloc(stack->items, new_capacity *
           sizeof(RE_Node*));
-        if (!new_items)
-            return FALSE;
+        if (!new_items) {
+            PyErr_NoMemory();
+            return false;
+        }
 
         stack->capacity = new_capacity;
         stack->items = new_items;
@@ -23304,7 +23959,7 @@ Py_LOCAL_INLINE(BOOL) NodeStack_push(RE_NodeStack* stack, RE_Node* node) {
 
     stack->items[stack->count++] = node;
 
-    return TRUE;
+    return true;
 }
 
 /* Pops an item off a node stack. Returns NULL if the stack is empty. */
@@ -23313,7 +23968,7 @@ Py_LOCAL_INLINE(RE_Node*) NodeStack_pop(RE_NodeStack* stack) {
 }
 
 /* Marks nodes which are being used as used. */
-Py_LOCAL_INLINE(void) use_nodes(RE_Node* node) {
+Py_LOCAL_INLINE(bool) use_nodes(RE_Node* node) {
     RE_NodeStack stack;
 
     NodeStack_init(&stack);
@@ -23323,7 +23978,8 @@ Py_LOCAL_INLINE(void) use_nodes(RE_Node* node) {
             node->status |= RE_STATUS_USED;
             if (!(node->status & RE_STATUS_STRING)) {
                 if (node->nonstring.next_2.node)
-                    NodeStack_push(&stack, node->nonstring.next_2.node);
+                    if (!NodeStack_push(&stack, node->nonstring.next_2.node))
+                        goto error;
             }
             node = node->next_1.node;
         }
@@ -23331,21 +23987,28 @@ Py_LOCAL_INLINE(void) use_nodes(RE_Node* node) {
     }
 
     NodeStack_fini(&stack);
+    return true;
+
+error:
+    NodeStack_fini(&stack);
+    return false;
 }
 
 /* Discards any unused nodes.
  *
  * Optimising the nodes might result in some nodes no longer being used.
  */
-Py_LOCAL_INLINE(void) discard_unused_nodes(PatternObject* pattern) {
+Py_LOCAL_INLINE(bool) discard_unused_nodes(PatternObject* pattern) {
     size_t i;
     size_t new_count;
 
     /* Mark the nodes which are being used. */
-    use_nodes(pattern->start_node);
+    if (!use_nodes(pattern->start_node))
+        return false;
 
     for (i = 0; i < pattern->call_ref_info_capacity; i++)
-        use_nodes(pattern->call_ref_info[i].node);
+        if (!use_nodes(pattern->call_ref_info[i].node))
+            return false;
 
     new_count = 0;
     for (i = 0; i < pattern->node_count; i++) {
@@ -23365,10 +24028,11 @@ Py_LOCAL_INLINE(void) discard_unused_nodes(PatternObject* pattern) {
     }
 
     pattern->node_count = new_count;
+    return true;
 }
 
-/* Marks all the group which are named. Returns FALSE if there's an error. */
-Py_LOCAL_INLINE(BOOL) mark_named_groups(PatternObject* pattern) {
+/* Marks all the group which are named. Returns false if there's an error. */
+Py_LOCAL_INLINE(bool) mark_named_groups(PatternObject* pattern) {
     size_t i;
 
     for (i = 0; i < pattern->public_group_count; i++) {
@@ -23379,30 +24043,30 @@ Py_LOCAL_INLINE(BOOL) mark_named_groups(PatternObject* pattern) {
         group_info = &pattern->group_info[i];
         index = Py_BuildValue("n", i + 1);
         if (!index)
-            return FALSE;
+            return false;
 
         status = PyDict_Contains(pattern->indexgroup, index);
         Py_DECREF(index);
         if (status < 0)
-            return FALSE;
+            return false;
 
         group_info->has_name = status == 1;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether you can look ahead of this node for testing for a match. */
-Py_LOCAL_INLINE(BOOL) can_test_past(RE_Node* node) {
+Py_LOCAL_INLINE(bool) can_test_past(RE_Node* node) {
     switch (node->op) {
     case RE_OP_END_GROUP:
     case RE_OP_START_GROUP:
-        return TRUE;
+        return true;
     case RE_OP_GREEDY_REPEAT:
     case RE_OP_LAZY_REPEAT:
         return node->values[1] > 0;
     default:
-        return FALSE;
+        return false;
     }
 }
 
@@ -23517,7 +24181,7 @@ Py_LOCAL_INLINE(void) set_test_nodes(PatternObject* pattern) {
 }
 
 /* Optimises the pattern. */
-Py_LOCAL_INLINE(BOOL) optimise_pattern(PatternObject* pattern) {
+Py_LOCAL_INLINE(bool) optimise_pattern(PatternObject* pattern, clock_t timeout_ticks) {
     size_t i;
 
     /* Building the nodes is made simpler by allowing branches to have a single
@@ -23528,39 +24192,41 @@ Py_LOCAL_INLINE(BOOL) optimise_pattern(PatternObject* pattern) {
     /* Add position guards for repeat bodies containing a reference to a group
      * or repeat tails followed at some point by a reference to a group.
      */
-    add_repeat_guards(pattern, pattern->start_node);
+    if (!add_repeat_guards(pattern, pattern->start_node))
+        return false;
 
     /* Record the index of repeats and fuzzy sections within the body of atomic
      * and lookaround nodes.
      */
     if (!record_subpattern_repeats_and_fuzzy_sections(NULL, 0,
-      pattern->repeat_count, pattern->start_node))
-        return FALSE;
+      pattern->repeat_count, pattern->start_node, timeout_ticks))
+        return false;
 
     for (i = 0; i < pattern->call_ref_info_count; i++) {
         RE_Node* node;
 
         node = pattern->call_ref_info[i].node;
         if (!record_subpattern_repeats_and_fuzzy_sections(NULL, 0,
-          pattern->repeat_count, node))
-            return FALSE;
+          pattern->repeat_count, node, timeout_ticks))
+            return false;
     }
 
     /* Discard any unused nodes. */
-    discard_unused_nodes(pattern);
+    if (!discard_unused_nodes(pattern))
+        return false;
 
     /* Set the test nodes. */
     set_test_nodes(pattern);
 
     /* Mark all the group that are named. */
     if (!mark_named_groups(pattern))
-        return FALSE;
+        return false;
 
-    return TRUE;
+    return true;
 }
 
 /* Creates a new pattern node. */
-Py_LOCAL_INLINE(RE_Node*) create_node(PatternObject* pattern, RE_UINT8 op,
+Py_LOCAL_INLINE(RE_Node*) create_node(PatternObject* pattern, uint8_t op,
   RE_CODE flags, Py_ssize_t step, size_t value_count) {
     RE_Node* node;
 
@@ -23622,14 +24288,14 @@ Py_LOCAL_INLINE(void) add_node(RE_Node* node_1, RE_Node* node_2) {
 }
 
 /* Ensures that the entry for a group's details actually exists. */
-Py_LOCAL_INLINE(BOOL) ensure_group(PatternObject* pattern, size_t group) {
+Py_LOCAL_INLINE(bool) ensure_group(PatternObject* pattern, size_t group) {
     size_t old_capacity;
     size_t new_capacity;
     RE_GroupInfo* new_group_info;
 
     if (group <= pattern->true_group_count)
         /* We already have an entry for the group. */
-        return TRUE;
+        return true;
 
     /* Increase the storage capacity to include the new entry if it's
      * insufficient.
@@ -23644,7 +24310,7 @@ Py_LOCAL_INLINE(BOOL) ensure_group(PatternObject* pattern, size_t group) {
         new_group_info = (RE_GroupInfo*)re_realloc(pattern->group_info,
           new_capacity * sizeof(RE_GroupInfo));
         if (!new_group_info)
-            return FALSE;
+            return false;
 
         memset(new_group_info + old_capacity, 0, (new_capacity - old_capacity)
           * sizeof(RE_GroupInfo));
@@ -23655,24 +24321,24 @@ Py_LOCAL_INLINE(BOOL) ensure_group(PatternObject* pattern, size_t group) {
 
     pattern->true_group_count = group;
 
-    return TRUE;
+    return true;
 }
 
 /* Records that there's a reference to a group. */
-Py_LOCAL_INLINE(BOOL) record_ref_group(PatternObject* pattern, size_t group) {
+Py_LOCAL_INLINE(bool) record_ref_group(PatternObject* pattern, size_t group) {
     if (!ensure_group(pattern, group))
-        return FALSE;
+        return false;
 
-    pattern->group_info[group - 1].referenced = TRUE;
+    pattern->group_info[group - 1].referenced = true;
 
-    return TRUE;
+    return true;
 }
 
 /* Records that there's a new group. */
-Py_LOCAL_INLINE(BOOL) record_group(PatternObject* pattern, size_t group,
+Py_LOCAL_INLINE(bool) record_group(PatternObject* pattern, size_t group,
   RE_Node* node) {
     if (!ensure_group(pattern, group))
-        return FALSE;
+        return false;
 
     if (group >= 1) {
         RE_GroupInfo* info;
@@ -23682,7 +24348,7 @@ Py_LOCAL_INLINE(BOOL) record_group(PatternObject* pattern, size_t group,
         info->node = node;
     }
 
-    return TRUE;
+    return true;
 }
 
 /* Records that a group has closed. */
@@ -23692,7 +24358,7 @@ Py_LOCAL_INLINE(void) record_group_end(PatternObject* pattern, size_t group) {
 }
 
 /* Ensures that the entry for a call_ref's details actually exists. */
-Py_LOCAL_INLINE(BOOL) ensure_call_ref(PatternObject* pattern, size_t call_ref)
+Py_LOCAL_INLINE(bool) ensure_call_ref(PatternObject* pattern, size_t call_ref)
   {
     size_t old_capacity;
     size_t new_capacity;
@@ -23700,7 +24366,7 @@ Py_LOCAL_INLINE(BOOL) ensure_call_ref(PatternObject* pattern, size_t call_ref)
 
     if (call_ref < pattern->call_ref_info_count)
         /* We already have an entry for the call_ref. */
-        return TRUE;
+        return true;
 
     /* Increase the storage capacity to include the new entry if it's
      * insufficient.
@@ -23714,7 +24380,7 @@ Py_LOCAL_INLINE(BOOL) ensure_call_ref(PatternObject* pattern, size_t call_ref)
         new_call_ref_info = (RE_CallRefInfo*)re_realloc(pattern->call_ref_info,
           new_capacity * sizeof(RE_CallRefInfo));
         if (!new_call_ref_info)
-            return FALSE;
+            return false;
 
         memset(new_call_ref_info + old_capacity, 0, (new_capacity -
           old_capacity) * sizeof(RE_CallRefInfo));
@@ -23725,45 +24391,45 @@ Py_LOCAL_INLINE(BOOL) ensure_call_ref(PatternObject* pattern, size_t call_ref)
 
     pattern->call_ref_info_count = 1 + call_ref;
 
-    return TRUE;
+    return true;
 }
 
 /* Records that a call_ref is defined. */
-Py_LOCAL_INLINE(BOOL) record_call_ref_defined(PatternObject* pattern, size_t
+Py_LOCAL_INLINE(bool) record_call_ref_defined(PatternObject* pattern, size_t
   call_ref, RE_Node* node) {
     if (!ensure_call_ref(pattern, call_ref))
-        return FALSE;
+        return false;
 
-    pattern->call_ref_info[call_ref].defined = TRUE;
+    pattern->call_ref_info[call_ref].defined = true;
     pattern->call_ref_info[call_ref].node = node;
 
-    return TRUE;
+    return true;
 }
 
 /* Records that a call_ref is used. */
-Py_LOCAL_INLINE(BOOL) record_call_ref_used(PatternObject* pattern, size_t
+Py_LOCAL_INLINE(bool) record_call_ref_used(PatternObject* pattern, size_t
   call_ref) {
     if (!ensure_call_ref(pattern, call_ref))
-        return FALSE;
+        return false;
 
-    pattern->call_ref_info[call_ref].used = TRUE;
+    pattern->call_ref_info[call_ref].used = true;
 
-    return TRUE;
+    return true;
 }
 
 /* Checks whether a node matches one and only one character. */
-Py_LOCAL_INLINE(BOOL) sequence_matches_one(RE_Node* node) {
+Py_LOCAL_INLINE(bool) sequence_matches_one(RE_Node* node) {
     while (node->op == RE_OP_BRANCH && !node->nonstring.next_2.node)
         node = node->next_1.node;
 
     if (node->next_1.node || (node->status & RE_STATUS_FUZZY))
-        return FALSE;
+        return false;
 
     return node_matches_one_character(node);
 }
 
 /* Records a repeat. */
-Py_LOCAL_INLINE(BOOL) record_repeat(PatternObject* pattern, size_t index,
+Py_LOCAL_INLINE(bool) record_repeat(PatternObject* pattern, size_t index,
   size_t repeat_depth) {
     size_t old_capacity;
     size_t new_capacity;
@@ -23782,7 +24448,7 @@ Py_LOCAL_INLINE(BOOL) record_repeat(PatternObject* pattern, size_t index,
         new_repeat_info = (RE_RepeatInfo*)re_realloc(pattern->repeat_info,
           new_capacity * sizeof(RE_RepeatInfo));
         if (!new_repeat_info)
-            return FALSE;
+            return false;
 
         memset(new_repeat_info + old_capacity, 0, (new_capacity - old_capacity)
           * sizeof(RE_RepeatInfo));
@@ -23797,7 +24463,7 @@ Py_LOCAL_INLINE(BOOL) record_repeat(PatternObject* pattern, size_t index,
     if (repeat_depth > 0)
         pattern->repeat_info[index].status |= RE_STATUS_INNER;
 
-    return TRUE;
+    return true;
 }
 
 Py_LOCAL_INLINE(Py_ssize_t) get_step(RE_CODE op) {
@@ -23854,7 +24520,7 @@ Py_LOCAL_INLINE(int) build_sequence(RE_CompileArgs* args);
 
 /* Builds an ANY node. */
 Py_LOCAL_INLINE(int) build_ANY(RE_CompileArgs* args) {
-    RE_UINT8 op;
+    uint8_t op;
     RE_CODE flags;
     Py_ssize_t step;
     RE_Node* node;
@@ -23863,7 +24529,7 @@ Py_LOCAL_INLINE(int) build_ANY(RE_CompileArgs* args) {
     if (args->code + 1 > args->end_code)
         return RE_ERROR_ILLEGAL;
 
-    op = (RE_UINT8)args->code[0];
+    op = (uint8_t)args->code[0];
     flags = args->code[1];
 
     step = get_step(op);
@@ -23873,6 +24539,7 @@ Py_LOCAL_INLINE(int) build_ANY(RE_CompileArgs* args) {
     if (!node)
         return RE_ERROR_MEMORY;
 
+    node->match = true;
     args->code += 2;
 
     /* Append the node. */
@@ -23886,7 +24553,7 @@ Py_LOCAL_INLINE(int) build_ANY(RE_CompileArgs* args) {
 
 /* Builds a FUZZY node. */
 Py_LOCAL_INLINE(int) build_FUZZY(RE_CompileArgs* args) {
-    BOOL is_ext;
+    bool is_ext;
     RE_CODE flags;
     RE_Node* start_node;
     RE_Node* end_node;
@@ -23946,7 +24613,7 @@ Py_LOCAL_INLINE(int) build_FUZZY(RE_CompileArgs* args) {
         test_node = NULL;
 
     subargs = *args;
-    subargs.within_fuzzy = TRUE;
+    subargs.within_fuzzy = true;
 
     /* Compile the sequence and check that we've reached the end of the
      * subpattern.
@@ -23961,7 +24628,7 @@ Py_LOCAL_INLINE(int) build_FUZZY(RE_CompileArgs* args) {
     args->code = subargs.code;
     args->min_width += subargs.min_width;
     args->has_captures |= subargs.has_captures;
-    args->is_fuzzy = TRUE;
+    args->is_fuzzy = true;
     args->has_groups |= subargs.has_groups;
     args->has_repeats |= subargs.has_repeats;
     args->visible_capture_count = subargs.visible_capture_count;
@@ -23980,7 +24647,7 @@ Py_LOCAL_INLINE(int) build_FUZZY(RE_CompileArgs* args) {
     }
     add_node(subargs.end, end_node);
     args->end = end_node;
-    args->all_atomic = FALSE;
+    args->all_atomic = false;
 
     return RE_ERROR_SUCCESS;
 }
@@ -24045,7 +24712,7 @@ Py_LOCAL_INLINE(int) build_ATOMIC(RE_CompileArgs* args) {
 
 /* Builds a BOUNDARY node. */
 Py_LOCAL_INLINE(int) build_BOUNDARY(RE_CompileArgs* args) {
-    RE_UINT8 op;
+    uint8_t op;
     RE_CODE flags;
     RE_Node* node;
 
@@ -24053,7 +24720,7 @@ Py_LOCAL_INLINE(int) build_BOUNDARY(RE_CompileArgs* args) {
     if (args->code + 1 > args->end_code)
         return RE_ERROR_ILLEGAL;
 
-    op = (RE_UINT8)args->code[0];
+    op = (uint8_t)args->code[0];
     flags = args->code[1];
 
     args->code += 2;
@@ -24139,13 +24806,13 @@ Py_LOCAL_INLINE(int) build_BRANCH(RE_CompileArgs* args) {
 
     ++args->code;
     args->min_width += min_width;
-    args->all_atomic = FALSE;
+    args->all_atomic = false;
 
     return RE_ERROR_SUCCESS;
 }
 
 /* Builds a CALL_REF node. */
-Py_LOCAL_INLINE(int) build_CALL_REF(RE_CompileArgs* args) {
+Py_LOCAL_INLINE(int) build_CALL_REF(RE_CompileArgs* args, bool after_success) {
     RE_CODE call_ref;
     RE_Node* start_node;
     RE_Node* end_node;
@@ -24180,7 +24847,8 @@ Py_LOCAL_INLINE(int) build_CALL_REF(RE_CompileArgs* args) {
         return RE_ERROR_ILLEGAL;
 
     args->code = subargs.code;
-    args->min_width += subargs.min_width;
+    if (!after_success)
+        args->min_width += subargs.min_width;
     args->has_captures |= subargs.has_captures;
     args->is_fuzzy |= subargs.is_fuzzy;
     args->has_groups |= subargs.has_groups;
@@ -24198,14 +24866,14 @@ Py_LOCAL_INLINE(int) build_CALL_REF(RE_CompileArgs* args) {
     add_node(start_node, subargs.start);
     add_node(subargs.end, end_node);
     args->end = end_node;
-    args->all_atomic = FALSE;
+    args->all_atomic = false;
 
     return RE_ERROR_SUCCESS;
 }
 
 /* Builds a CHARACTER or PROPERTY node. */
 Py_LOCAL_INLINE(int) build_CHARACTER_or_PROPERTY(RE_CompileArgs* args) {
-    RE_UINT8 op;
+    uint8_t op;
     RE_CODE flags;
     Py_ssize_t step;
     RE_Node* node;
@@ -24214,7 +24882,7 @@ Py_LOCAL_INLINE(int) build_CHARACTER_or_PROPERTY(RE_CompileArgs* args) {
     if (args->code + 2 > args->end_code)
         return RE_ERROR_ILLEGAL;
 
-    op = (RE_UINT8)args->code[0];
+    op = (uint8_t)args->code[0];
     flags = args->code[1];
 
     step = get_step(op);
@@ -24244,7 +24912,7 @@ Py_LOCAL_INLINE(int) build_CHARACTER_or_PROPERTY(RE_CompileArgs* args) {
 /* Builds a CONDITIONAL node. */
 Py_LOCAL_INLINE(int) build_CONDITIONAL(RE_CompileArgs* args) {
     RE_CODE flags;
-    BOOL forward;
+    bool forward;
     RE_Node* test_node;
     RE_CompileArgs subargs;
     int status;
@@ -24257,7 +24925,7 @@ Py_LOCAL_INLINE(int) build_CONDITIONAL(RE_CompileArgs* args) {
         return RE_ERROR_ILLEGAL;
 
     flags = args->code[1];
-    forward = (BOOL)args->code[2];
+    forward = (bool)args->code[2];
 
     /* Create a node for the lookaround. */
     test_node = create_node(args->pattern, RE_OP_CONDITIONAL, flags, 0, 0);
@@ -24369,14 +25037,14 @@ Py_LOCAL_INLINE(int) build_CONDITIONAL(RE_CompileArgs* args) {
     ++args->code;
 
     args->end = end_node;
-    args->all_atomic = FALSE;
+    args->all_atomic = false;
 
     return RE_ERROR_SUCCESS;
 }
 
 /* Builds a GROUP node. */
 Py_LOCAL_INLINE(int) build_GROUP(RE_CompileArgs* args) {
-    BOOL forward;
+    bool forward;
     RE_CODE private_group;
     RE_CODE public_group;
     RE_Node* start_node;
@@ -24388,7 +25056,7 @@ Py_LOCAL_INLINE(int) build_GROUP(RE_CompileArgs* args) {
     if (args->code + 3 > args->end_code)
         return RE_ERROR_ILLEGAL;
 
-    forward = (BOOL)args->code[1];
+    forward = (bool)args->code[1];
     private_group = args->code[2];
     public_group = args->code[3];
 
@@ -24419,6 +25087,7 @@ Py_LOCAL_INLINE(int) build_GROUP(RE_CompileArgs* args) {
      * group.
      */
     subargs = *args;
+    subargs.forward = forward;
     status = build_sequence(&subargs);
     if (status != RE_ERROR_SUCCESS)
         return status;
@@ -24430,7 +25099,7 @@ Py_LOCAL_INLINE(int) build_GROUP(RE_CompileArgs* args) {
     args->min_width += subargs.min_width;
     args->has_captures |= subargs.has_captures | subargs.visible_captures;
     args->is_fuzzy |= subargs.is_fuzzy;
-    args->has_groups |= TRUE;
+    args->has_groups |= true;
     args->has_repeats |= subargs.has_repeats;
     args->visible_capture_count = subargs.visible_capture_count;
 
@@ -24481,7 +25150,7 @@ Py_LOCAL_INLINE(int) build_GROUP_CALL(RE_CompileArgs* args) {
     /* Append the node. */
     add_node(args->end, node);
     args->end = node;
-    args->all_atomic = FALSE;
+    args->all_atomic = false;
 
     return RE_ERROR_SUCCESS;
 }
@@ -24518,7 +25187,7 @@ Py_LOCAL_INLINE(int) build_GROUP_EXISTS(RE_CompileArgs* args) {
     start_node->values[0] = group;
 
     subargs = *args;
-    subargs.in_define = TRUE;
+    subargs.in_define = true;
     status = build_sequence(&subargs);
     if (status != RE_ERROR_SUCCESS)
         return status;
@@ -24589,7 +25258,7 @@ Py_LOCAL_INLINE(int) build_GROUP_EXISTS(RE_CompileArgs* args) {
     ++args->code;
 
     args->end = end_node;
-    args->all_atomic = FALSE;
+    args->all_atomic = false;
 
     return RE_ERROR_SUCCESS;
 }
@@ -24597,7 +25266,7 @@ Py_LOCAL_INLINE(int) build_GROUP_EXISTS(RE_CompileArgs* args) {
 /* Builds a LOOKAROUND node. */
 Py_LOCAL_INLINE(int) build_LOOKAROUND(RE_CompileArgs* args) {
     RE_CODE flags;
-    BOOL forward;
+    bool forward;
     RE_Node* lookaround_node;
     RE_CompileArgs subargs;
     int status;
@@ -24609,7 +25278,7 @@ Py_LOCAL_INLINE(int) build_LOOKAROUND(RE_CompileArgs* args) {
         return RE_ERROR_ILLEGAL;
 
     flags = args->code[1];
-    forward = (BOOL)args->code[2];
+    forward = (bool)args->code[2];
 
     /* Create a node for the lookaround. */
     lookaround_node = create_node(args->pattern, RE_OP_LOOKAROUND, flags, 0,
@@ -24665,14 +25334,14 @@ Py_LOCAL_INLINE(int) build_LOOKAROUND(RE_CompileArgs* args) {
     add_node(end_node, next_node);
 
     args->end = next_node;
-    args->all_atomic = FALSE;
+    args->all_atomic = false;
 
     return RE_ERROR_SUCCESS;
 }
 
 /* Builds a RANGE node. */
 Py_LOCAL_INLINE(int) build_RANGE(RE_CompileArgs* args) {
-    RE_UINT8 op;
+    uint8_t op;
     RE_CODE flags;
     Py_ssize_t step;
     RE_Node* node;
@@ -24681,7 +25350,7 @@ Py_LOCAL_INLINE(int) build_RANGE(RE_CompileArgs* args) {
     if (args->code + 3 > args->end_code)
         return RE_ERROR_ILLEGAL;
 
-    op = (RE_UINT8)args->code[0];
+    op = (uint8_t)args->code[0];
     flags = args->code[1];
 
     step = get_step(op);
@@ -24721,7 +25390,7 @@ Py_LOCAL_INLINE(int) build_REF_GROUP(RE_CompileArgs* args) {
 
     flags = args->code[1];
     group = args->code[2];
-    node = create_node(args->pattern, (RE_UINT8)args->code[0], flags, 0, 1);
+    node = create_node(args->pattern, (uint8_t)args->code[0], flags, 0, 1);
     if (!node)
         return RE_ERROR_MEMORY;
 
@@ -24742,9 +25411,10 @@ Py_LOCAL_INLINE(int) build_REF_GROUP(RE_CompileArgs* args) {
 
 /* Builds a REPEAT node. */
 Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
-    BOOL greedy;
+    bool greedy;
     RE_CODE min_count;
     RE_CODE max_count;
+    RE_CODE orig_min_count;
     int status;
 
     /* codes: opcode, min_count, max_count, ..., end. */
@@ -24757,6 +25427,7 @@ Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
     if (args->code[1] > args->code[2])
         return RE_ERROR_ILLEGAL;
 
+    orig_min_count = min_count;
     args->code += 3;
 
     if (min_count == 1 && max_count == 1) {
@@ -24797,7 +25468,7 @@ Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
 
             for (done_count = 0; done_count < min_count; done_count++) {
                 subargs = *args;
-                subargs.visible_captures = TRUE;
+                subargs.visible_captures = true;
 
                 status = build_sequence(&subargs);
                 if (status != RE_ERROR_SUCCESS)
@@ -24806,7 +25477,8 @@ Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
                 if (subargs.code[0] != RE_OP_END)
                     return RE_ERROR_ILLEGAL;
 
-                args->visible_capture_count = subargs.visible_capture_count;
+                if (done_count == 0)
+                    args->visible_capture_count = subargs.visible_capture_count;
 
                 add_node(args->end, subargs.start);
                 args->end = subargs.end;
@@ -24851,7 +25523,7 @@ Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
             /* Compile the 'body' and check that we've reached the end of it.
              */
             subargs = *args;
-            subargs.visible_captures = TRUE;
+            subargs.visible_captures = true;
             ++subargs.repeat_depth;
             status = build_sequence(&subargs);
             if (status != RE_ERROR_SUCCESS)
@@ -24865,8 +25537,10 @@ Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
             args->has_captures |= subargs.has_captures;
             args->is_fuzzy |= subargs.is_fuzzy;
             args->has_groups |= subargs.has_groups;
-            args->has_repeats = TRUE;
-            args->visible_capture_count = subargs.visible_capture_count;
+            args->has_repeats = true;
+
+            if (orig_min_count == 0)
+                args->visible_capture_count = subargs.visible_capture_count;
 
             ++args->code;
 
@@ -24924,16 +25598,16 @@ Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
 
     if (!(args->all_atomic && args->code < args->end_code && args->code[0] !=
       RE_OP_END && !args->within_fuzzy))
-        args->all_atomic = FALSE;
+        args->all_atomic = false;
 
     return RE_ERROR_SUCCESS;
 }
 
 /* Builds a STRING node. */
-Py_LOCAL_INLINE(int) build_STRING(RE_CompileArgs* args, BOOL is_charset) {
+Py_LOCAL_INLINE(int) build_STRING(RE_CompileArgs* args, bool is_charset) {
     RE_CODE flags;
     RE_CODE length;
-    RE_UINT8 op;
+    uint8_t op;
     Py_ssize_t step;
     RE_Node* node;
     size_t i;
@@ -24944,7 +25618,7 @@ Py_LOCAL_INLINE(int) build_STRING(RE_CompileArgs* args, BOOL is_charset) {
     if (args->code + 3 + length > args->end_code)
         return RE_ERROR_ILLEGAL;
 
-    op = (RE_UINT8)args->code[0];
+    op = (uint8_t)args->code[0];
 
     step = get_step(op);
 
@@ -24978,7 +25652,7 @@ Py_LOCAL_INLINE(int) build_STRING(RE_CompileArgs* args, BOOL is_charset) {
 
 /* Builds a SET node. */
 Py_LOCAL_INLINE(int) build_SET(RE_CompileArgs* args) {
-    RE_UINT8 op;
+    uint8_t op;
     RE_CODE flags;
     Py_ssize_t step;
     RE_Node* node;
@@ -24986,7 +25660,7 @@ Py_LOCAL_INLINE(int) build_SET(RE_CompileArgs* args) {
     int status;
 
     /* codes: opcode, flags, ..., end. */
-    op = (RE_UINT8)args->code[0];
+    op = (uint8_t)args->code[0];
     flags = args->code[1];
 
     step = get_step(op);
@@ -25009,6 +25683,11 @@ Py_LOCAL_INLINE(int) build_SET(RE_CompileArgs* args) {
     /* Compile the character set. */
     do {
         switch (args->code[0]) {
+        case RE_OP_ANY_ALL:
+            status = build_ANY(args);
+            if (status != RE_ERROR_SUCCESS)
+                return status;
+            break;
         case RE_OP_CHARACTER:
         case RE_OP_PROPERTY:
             status = build_CHARACTER_or_PROPERTY(args);
@@ -25030,7 +25709,7 @@ Py_LOCAL_INLINE(int) build_SET(RE_CompileArgs* args) {
             break;
         case RE_OP_STRING:
             /* A set of characters. */
-            status = build_STRING(args, TRUE);
+            status = build_STRING(args, true);
             if (status != RE_ERROR_SUCCESS)
                 return status;
             break;
@@ -25069,7 +25748,7 @@ Py_LOCAL_INLINE(int) build_SUCCESS(RE_CompileArgs* args) {
     /* codes: opcode. */
 
     /* Create the node. */
-    node = create_node(args->pattern, (RE_UINT8)args->code[0], 0, 0, 0);
+    node = create_node(args->pattern, (uint8_t)args->code[0], 0, 0, 0);
     if (!node)
         return RE_ERROR_MEMORY;
 
@@ -25094,7 +25773,7 @@ Py_LOCAL_INLINE(int) build_zerowidth(RE_CompileArgs* args) {
     flags = args->code[1];
 
     /* Create the node. */
-    node = create_node(args->pattern, (RE_UINT8)args->code[0], flags, 0, 0);
+    node = create_node(args->pattern, (uint8_t)args->code[0], flags, 0, 0);
     if (!node)
         return RE_ERROR_MEMORY;
 
@@ -25182,17 +25861,18 @@ Py_LOCAL_INLINE(int) build_charset_equiv(RE_CompileArgs* args) {
 /* Builds a sequence of nodes from regular expression code. */
 Py_LOCAL_INLINE(int) build_sequence(RE_CompileArgs* args) {
     int status;
+    bool after_success = false;
 
     /* Guarantee that there's something to attach to. */
     args->start = create_node(args->pattern, RE_OP_BRANCH, 0, 0, 0);
     args->end = args->start;
 
     args->min_width = 0;
-    args->has_captures = FALSE;
-    args->is_fuzzy = FALSE;
-    args->has_groups = FALSE;
-    args->has_repeats = FALSE;
-    args->all_atomic = TRUE;
+    args->has_captures = false;
+    args->is_fuzzy = false;
+    args->has_groups = false;
+    args->has_repeats = false;
+    args->all_atomic = true;
 
     /* The sequence should end with an opcode we don't understand. If it
      * doesn't then the code is illegal.
@@ -25239,7 +25919,7 @@ Py_LOCAL_INLINE(int) build_sequence(RE_CompileArgs* args) {
             break;
         case RE_OP_CALL_REF:
             /* A group call ref. */
-            status = build_CALL_REF(args);
+            status = build_CALL_REF(args, after_success);
             if (status != RE_ERROR_SUCCESS)
                 return status;
             break;
@@ -25278,10 +25958,15 @@ Py_LOCAL_INLINE(int) build_sequence(RE_CompileArgs* args) {
             break;
         case RE_OP_FAILURE:
         case RE_OP_PRUNE:
+            status = build_SUCCESS(args);
+            if (status != RE_ERROR_SUCCESS)
+                return status;
+            break;
         case RE_OP_SUCCESS:
             status = build_SUCCESS(args);
             if (status != RE_ERROR_SUCCESS)
                 return status;
+            after_success = true;
             break;
         case RE_OP_FUZZY:
         case RE_OP_FUZZY_EXT:
@@ -25369,8 +26054,8 @@ Py_LOCAL_INLINE(int) build_sequence(RE_CompileArgs* args) {
         case RE_OP_STRING_IGN_REV:
         case RE_OP_STRING_REV:
             /* A string literal. */
-            if (!build_STRING(args, FALSE))
-                return FALSE;
+            if (!build_STRING(args, false))
+                return false;
             break;
         default:
             /* We've found an opcode which we don't recognise. We'll leave it
@@ -25391,13 +26076,14 @@ Py_LOCAL_INLINE(int) build_sequence(RE_CompileArgs* args) {
  * Various details about the regular expression are discovered during
  * compilation and stored in the PatternObject.
  */
-Py_LOCAL_INLINE(BOOL) compile_to_nodes(RE_CODE* code, RE_CODE* end_code,
-  PatternObject* pattern) {
+Py_LOCAL_INLINE(bool) compile_to_nodes(RE_CODE* code, RE_CODE* end_code,
+  PatternObject* pattern, Py_ssize_t timeout_ticks) {
     RE_CompileArgs args;
     int status;
 
     /* Compile a regex sequence and then check that we've reached the end
-     * correctly. (The last opcode should be 'SUCCESS'.)
+     * correctly. The main sequence ends with 'SUCCESS' and may be followed
+     * by additional call targets.
      *
      * If successful, 'start' and 'end' will point to the start and end nodes
      * of the compiled sequence.
@@ -25406,29 +26092,29 @@ Py_LOCAL_INLINE(BOOL) compile_to_nodes(RE_CODE* code, RE_CODE* end_code,
     args.end_code = end_code;
     args.pattern = pattern;
     args.forward = (pattern->flags & RE_FLAG_REVERSE) == 0;
-    args.visible_captures = FALSE;
-    args.has_captures = FALSE;
+    args.visible_captures = false;
+    args.has_captures = false;
     args.repeat_depth = 0;
-    args.is_fuzzy = FALSE;
-    args.within_fuzzy = FALSE;
+    args.is_fuzzy = false;
+    args.within_fuzzy = false;
     args.visible_capture_count = 0;
-    args.in_define = FALSE;
+    args.in_define = false;
     status = build_sequence(&args);
     if (status == RE_ERROR_ILLEGAL)
         set_error(RE_ERROR_ILLEGAL, NULL);
 
     if (status != RE_ERROR_SUCCESS)
-        return FALSE;
+        return false;
 
     pattern->min_width = args.min_width;
     pattern->is_fuzzy = args.is_fuzzy;
-    pattern->do_search_start = TRUE;
+    pattern->do_search_start = true;
     pattern->start_node = args.start;
     pattern->visible_capture_count = args.visible_capture_count;
 
     /* Optimise the pattern. */
-    if (!optimise_pattern(pattern))
-        return FALSE;
+    if (!optimise_pattern(pattern, timeout_ticks))
+        return false;
 
     pattern->start_test = locate_test_start(pattern->start_node);
 
@@ -25438,7 +26124,7 @@ Py_LOCAL_INLINE(BOOL) compile_to_nodes(RE_CODE* code, RE_CODE* end_code,
     else
         pattern->pattern_call_ref = -1;
 
-    return TRUE;
+    return true;
 }
 
 /* Gets the required characters for a regex.
@@ -25455,7 +26141,7 @@ Py_LOCAL_INLINE(void) get_required_chars(PyObject* required_chars, RE_CODE**
     *req_chars = NULL;
     *req_length = 0;
 
-    len = PyTuple_GET_SIZE(required_chars);
+    len = PyTuple_Size(required_chars);
     if (len < 1 || PyErr_Occurred()) {
         PyErr_Clear();
         return;
@@ -25470,7 +26156,7 @@ Py_LOCAL_INLINE(void) get_required_chars(PyObject* required_chars, RE_CODE**
         size_t value;
 
         /* PyTuple_SET_ITEM borrows the reference. */
-        o = PyTuple_GET_ITEM(required_chars, i);
+        o = PyTuple_GetItem(required_chars, i);
 
         value = PyLong_AsUnsignedLong(o);
         if ((Py_ssize_t)value == -1 && PyErr_Occurred())
@@ -25492,7 +26178,7 @@ error:
 }
 
 /* Makes a STRING node. */
-Py_LOCAL_INLINE(RE_Node*) make_STRING_node(PatternObject* pattern, RE_UINT8 op,
+Py_LOCAL_INLINE(RE_Node*) make_STRING_node(PatternObject* pattern, uint8_t op,
   size_t length, RE_CODE* chars) {
     Py_ssize_t step;
     RE_Node* node;
@@ -25565,7 +26251,9 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     PyObject* required_chars;
     Py_ssize_t req_flags;
     size_t public_group_count;
-    BOOL unpacked;
+    PyObject* timeout = Py_None;
+    Py_ssize_t timeout_ticks;
+    bool unpacked;
     Py_ssize_t code_len;
     RE_CODE* code;
     Py_ssize_t i;
@@ -25573,15 +26261,34 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     size_t req_length;
     PyObject* packed_code_list;
     PatternObject* self;
-    BOOL unicode;
-    BOOL locale;
-    BOOL ascii;
-    BOOL ok;
+    bool unicode;
+    bool locale;
+    bool ascii;
+    bool ok;
 
-    if (!PyArg_ParseTuple(args, "OnOOOOOnOnn:re_compile", &pattern, &flags,
+    if (!PyArg_ParseTuple(args, "OnOOOOOnOnn|O:re_compile", &pattern, &flags,
       &code_list, &groupindex, &indexgroup, &named_lists, &named_list_indexes,
-      &req_offset, &required_chars, &req_flags, &public_group_count))
+      &req_offset, &required_chars, &req_flags, &public_group_count, &timeout))
         return NULL;
+
+    if (timeout == Py_None)
+        timeout_ticks = PY_SSIZE_T_MAX;
+    else {
+        double value;
+
+        value = PyFloat_AsDouble(timeout);
+        if (value == -1.0 && PyErr_Occurred()) {
+            PyErr_SetString(PyExc_ValueError, "invalid timeout");
+            return NULL;
+        }
+
+        if (value < 0)
+            timeout_ticks = 0;
+        else if (value > PY_SSIZE_T_MAX / (double)CLOCKS_PER_SEC)
+            timeout_ticks = RE_NO_TIMEOUT;
+        else
+            timeout_ticks = (Py_ssize_t)(value * CLOCKS_PER_SEC);
+    }
 
     /* If it came from a pickled source, code_list will be a packed code list
      * in a bytestring.
@@ -25592,9 +26299,9 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
         if (!code_list)
             return NULL;
 
-        unpacked = TRUE;
+        unpacked = true;
     } else
-        unpacked = FALSE;
+        unpacked = false;
 
     /* Read the regex code. */
     code_len = PyList_Size(code_list);
@@ -25690,6 +26397,9 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     self->req_flags = req_flags;
     self->req_string = NULL;
     self->locale_info = NULL;
+    #if defined(Py_GIL_DISABLED)
+    memset(&self->mutex, 0, sizeof(self->mutex));
+    #endif
     Py_INCREF(self->pattern);
     if (unpacked) {
         Py_INCREF(self->packed_code_list);
@@ -25718,7 +26428,7 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
         self->encoding = &ascii_encoding;
 
     /* Compile the regular expression code to nodes. */
-    ok = compile_to_nodes(code, code + code_len, self);
+    ok = compile_to_nodes(code, code + code_len, self, timeout_ticks);
 
     /* We no longer need the regular expression code. */
     re_dealloc(code);
@@ -25974,20 +26684,22 @@ static PyObject* fold_case(PyObject* self_, PyObject* args) {
  */
 static PyObject* get_expand_on_folding(PyObject* self, PyObject* unused) {
     int count;
-    PyObject* result;
+    PyObject* list;
     int i;
+    PyObject* result;
 
     /* How many characters are there? */
     count = sizeof(re_expand_on_folding) / sizeof(re_expand_on_folding[0]);
 
     /* Put all the characters in a tuple. */
-    result = PyTuple_New(count);
-    if (!result)
+    list = PyList_New(0);
+    if (!list)
         return NULL;
 
     for (i = 0; i < count; i++) {
         Py_UCS4 codepoint;
         PyObject* item;
+        int status;
 
         codepoint = re_expand_on_folding[i];
 
@@ -25995,20 +26707,25 @@ static PyObject* get_expand_on_folding(PyObject* self, PyObject* unused) {
         if (!item)
             goto error;
 
-        /* PyTuple_SetItem borrows the reference. */
-        PyTuple_SetItem(result, i, item);
+        status = PyList_Append(list, item);
+        Py_DECREF(item);
+        if (status != 0)
+            goto error;
     }
+
+    result = PyList_AsTuple(list);
+    Py_DECREF(list);
 
     return result;
 
 error:
-    Py_DECREF(result);
+    Py_DECREF(list);
     return NULL;
 }
 
 /* Returns whether a character has a given value for a Unicode property. */
 static PyObject* has_property_value(PyObject* self_, PyObject* args) {
-    BOOL v;
+    bool v;
 
     Py_ssize_t property_value;
     Py_ssize_t character;
@@ -26074,8 +26791,10 @@ static PyObject* get_all_cases(PyObject* self_, PyObject* args) {
     if ((flags & RE_FULL_CASE_FOLDING) == RE_FULL_CASE_FOLDING) {
         count = encoding->full_case_fold(&locale_info, (Py_UCS4)character,
           folded);
-        if (count > 1)
-            PyList_Append(result, Py_None);
+        if (count > 1) {
+            if (PyList_Append(result, Py_None) < 0)
+                goto error;
+        }
     }
 
     return result;
@@ -26113,13 +26832,14 @@ void munge_name(char* name, char* munged) {
 }
 
 /* Initialises the property dictionary. */
-Py_LOCAL_INLINE(BOOL) init_property_dict(void) {
+Py_LOCAL_INLINE(bool) init_property_dict(void) {
     size_t value_set_count;
     size_t i;
     PyObject** value_dicts;
     char munged[256];
 
-    property_dict = NULL;
+    if (property_dict)
+        return true;
 
     /* How many value sets are there? */
     value_set_count = 0;
@@ -26137,7 +26857,7 @@ Py_LOCAL_INLINE(BOOL) init_property_dict(void) {
     value_dicts = (PyObject**)re_alloc(value_set_count *
       sizeof(value_dicts[0]));
     if (!value_dicts)
-        return FALSE;
+        return false;
 
     memset(value_dicts, 0, value_set_count * sizeof(value_dicts[0]));
 
@@ -26197,10 +26917,10 @@ Py_LOCAL_INLINE(BOOL) init_property_dict(void) {
 
     re_dealloc(value_dicts);
 
-    return TRUE;
+    return true;
 
 error:
-    Py_XDECREF(property_dict);
+    Py_CLEAR(property_dict);
 
     /* DECREF the value sets. */
     for (i = 0; i < value_set_count; i++)
@@ -26208,7 +26928,7 @@ error:
 
     re_dealloc(value_dicts);
 
-    return FALSE;
+    return false;
 }
 
 /* The module definition. */
@@ -26298,31 +27018,40 @@ PyMODINIT_FUNC PyInit__regex(void) {
     if (!m)
         return NULL;
 
+    #if defined(Py_GIL_DISABLED)
+    PyUnstable_Module_SetGIL(m, Py_MOD_GIL_NOT_USED);
+    #endif
+
     d = PyModule_GetDict(m);
 
     x = PyLong_FromLong(RE_MAGIC);
-    if (x) {
-        PyDict_SetItemString(d, "MAGIC", x);
-        Py_DECREF(x);
-    }
+    if (!x)
+        goto error;
+
+    PyDict_SetItemString(d, "MAGIC", x);
+    Py_DECREF(x);
 
     x = PyLong_FromLong(sizeof(RE_CODE));
-    if (x) {
-        PyDict_SetItemString(d, "CODE_SIZE", x);
-        Py_DECREF(x);
-    }
+    if (!x)
+        goto error;
+
+    PyDict_SetItemString(d, "CODE_SIZE", x);
+    Py_DECREF(x);
 
     x = PyUnicode_FromString(copyright);
-    if (x) {
-        PyDict_SetItemString(d, "copyright", x);
-        Py_DECREF(x);
-    }
+    if (!x)
+        goto error;
+
+    PyDict_SetItemString(d, "copyright", x);
+    Py_DECREF(x);
 
     /* Initialise the property dictionary. */
-    if (!init_property_dict()) {
-        Py_DECREF(m);
-        return NULL;
-    }
+    if (!init_property_dict())
+        goto error;
 
     return m;
+
+error:
+    Py_DECREF(m);
+    return NULL;
 }

@@ -8,19 +8,15 @@ on:
       - '*'
 
 env:
-  PYTHON_VER: '3.10'  # Python to run test/cibuildwheel
-  CIBW_BUILD: cp38-* cp39-* cp310-* cp311-* cp312-* cp313-*
-  CIBW_TEST_COMMAND: python -m unittest regex.test_regex
+  PYTHON_VER: '3.11'  # Python to run test/cibuildwheel
+  CIBW_BUILD: cp311-* cp312-* cp313-* cp314-* cp314t-* cp315-* cp315t-*
+  CIBW_TEST_COMMAND: python -m unittest regex.tests.test_regex
 
 jobs:
-  # Run test on Ubuntu/macOS/Windows for every commit.
-  run_test:
-    name: Run test on ${{ matrix.platform }}
-    runs-on: ${{ matrix.platform }}
-
-    strategy:
-      matrix:
-        platform: [ubuntu-latest, macos-latest, windows-latest]
+  # Build source distribution
+  build_source:
+    name: Build Source
+    runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v3
@@ -28,10 +24,44 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VER }}
 
-      - name: Run test
+      - name: Build source distribution
         run: |
-          python -m pip install -vv .
-          python -m unittest -v regex.test_regex
+          python -m pip install -U setuptools
+          python setup.py sdist --formats=gztar
+
+      - name: Upload source distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: regex-files-source
+          path: dist/*.tar.gz
+
+  # Run test on Ubuntu/macOS/Windows for every commit.
+  run_test:
+    name: Run test on ${{ matrix.platform }}
+    runs-on: ${{ matrix.platform }}
+    needs: [build_source]
+
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - name: Download source distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: regex-files-source
+          path: dist
+
+      - uses: actions/setup-python@v4
+        with:
+          python-version: ${{ env.PYTHON_VER }}
+
+      - name: Run test
+        shell: bash
+        run: |
+          python -m pip install -vv dist/*.tar.gz
+          python -m unittest -v regex.tests.test_regex
 
   # Build Linux/macOS/Windows wheels.
   build_wheels:
@@ -46,6 +76,8 @@ jobs:
     env:
       # macOS archs
       CIBW_ARCHS_MACOS: "x86_64 arm64 universal2"
+      # Windows archs
+      CIBW_ARCHS_WINDOWS: "AMD64 x86 ARM64"
 
     steps:
       - uses: actions/checkout@v3
@@ -53,15 +85,13 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VER }}
 
-      - name: Install cibuildwheel & build wheels
-        run: |
-          python -m pip install -U cibuildwheel
-          python -m cibuildwheel --output-dir wheelhouse
+      - name: Build wheels
+        uses: pypa/cibuildwheel@v4.2.0
 
       - name: Upload wheels
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
-          name: regex-files
+          name: regex-files-wheels-${{ matrix.platform }}
           path: wheelhouse/*.whl
 
      # I cannot get this to work!
@@ -81,8 +111,8 @@ jobs:
   # (memcpy@GLIBC_2.14), so the wheels are not compatible with
   # manylinux1_x86_64 environment. In order to be compatible as
   # much as possible, this job builds manylinux1_x86_64 wheels.
-  build_in_manylinux2010:
-    name: Build in manylinux2010 environment
+  build_in_manylinux2014:
+    name: Build in manylinux2014 environment
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
 
@@ -94,8 +124,8 @@ jobs:
       # manylinux2014  >=19.3   3.7.8+, 3.8.4+, 3.9.0+    2.17 (2012-12-25)
       # manylinux_x_y  >=20.3   3.8.10+, 3.9.5+, 3.10.0+  x.y
       # manylinux2010 images EOL on 2022-08-01, it doesn't support cp311.
-      CIBW_BUILD: cp38-* cp39-* cp310-*
-      CIBW_MANYLINUX_X86_64_IMAGE: manylinux2010
+      CIBW_BUILD: cp311-*
+      CIBW_MANYLINUX_X86_64_IMAGE: manylinux2014
       CIBW_ARCHS_LINUX: x86_64
 
     steps:
@@ -104,25 +134,16 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VER }}
 
-      - name: Build source distribution & wheels
-        run: |
-          python setup.py sdist --formats=gztar
-          python -m pip install -U cibuildwheel
-          python -m cibuildwheel --output-dir wheelhouse
-
-      - name: Upload source distribution
-        uses: actions/upload-artifact@v3
-        with:
-          name: regex-files
-          path: dist/*.tar.gz
+      - name: Build wheels
+        uses: pypa/cibuildwheel@v4.2.0
 
       - name: Upload manylinux1_x86_64 wheels
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
-          name: regex-files
+          name: regex-files-manylinux2014
           path: wheelhouse/*.whl
 
-  # Build and upload aarch64/ppc64le/s390x wheels.
+  # Build and upload aarch64/ppc64le/riscv64/s390x wheels.
   build_arch_wheels:
     name: Build ${{ matrix.arch }} Linux wheels
     if: github.event_name == 'push'
@@ -130,13 +151,10 @@ jobs:
 
     strategy:
       matrix:
-        arch: [aarch64, ppc64le, s390x]
-        # Building in QEMU is very slow, so parallelize the tasks.
-        skip_image: ["*musllinux*", "*manylinux*"]
+        arch: [aarch64, ppc64le, riscv64, s390x]
 
     env:
-      CIBW_ARCHS: ${{ matrix.arch }}
-      CIBW_SKIP:  ${{ matrix.skip_image }}
+      CIBW_ARCHS_LINUX: ${{ matrix.arch }}
 
     steps:
       - uses: actions/checkout@v3
@@ -145,36 +163,37 @@ jobs:
           python-version: ${{ env.PYTHON_VER }}
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v2
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: ${{ matrix.arch }}
 
-      - name: Install cibuildwheel & build wheels
-        run: |
-          python -m pip install -U cibuildwheel
-          python -m cibuildwheel --output-dir wheelhouse
+      - name: Build wheels
+        uses: pypa/cibuildwheel@v4.2.0
 
       - name: Upload ${{ matrix.arch }} wheels
-        uses: actions/upload-artifact@v3
+        uses: actions/upload-artifact@v4
         with:
-          name: regex-files
+          name: regex-files-arch-${{ matrix.arch }}
           path: wheelhouse/*.whl
 
   # Upload to PyPI
   upload_pypi:
     name: Publish to PyPI
-    needs: [build_wheels, build_in_manylinux2010, build_arch_wheels]
+    needs: [run_test, build_source, build_wheels, build_in_manylinux2014, build_arch_wheels]
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/download-artifact@v3
+      - uses: actions/download-artifact@v4
         with:
-          name: regex-files
+          pattern: regex-files-*
           path: dist
+          merge-multiple: true
 
       - name: Upload to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           user: __token__
           password: ${{ secrets.PYPI_TOKEN }}
-          skip_existing: true
+          skip-existing: true
           verbose: true
-          print_hash: true
+          print-hash: true

@@ -1,3 +1,322 @@
+Version 2026.12.19:
+
+    Fixed possible problem with timeout (couldn't reproduce locally).
+
+Version 2026.12.18:
+
+    Git issue 668: `regex.compile()` segfaults when a group with `|` is repeated many times
+
+Version 2026.12.10:
+
+    PR 662: Fix runaway fuzzy repeat of a body that can match an empty string
+
+    PR 663: Fix hang when a repeat is followed by a full-case-folded string
+
+    Uninitialised start position in search_start() (crash / stack value in Match.span())
+
+Version 2026.12.6:
+
+    PR 658: Clarify whitespace escaping in regex.escape
+
+    PR 659: Document Unicode word character matching
+
+    PR 660: Fix [^\d\D] and [^[^a][^b]] matching everything instead of nothing
+
+Version 2026.12.2:
+
+    PR 653: Git issue 634: regex.Scanner still ignores non-ASCII whitespace in VERSION0
+
+    PR 654: Git issue 425: Mixing named and numbered groups inside branch reset causes wrong matches
+
+    PR 655: Git issue 358: Explain how fuzzy_changes numbers deletions
+
+    PR 656: Fix SEGV calling a fuzzy-section group that itself calls a group
+
+    PR 657: Fix error when using DEBUG and UNICODE flags together with classes or boundaries
+
+Version 2026.11.30:
+
+    Git issue 649: test_regex.py:4719: SyntaxWarning: "\." is an invalid escape sequence
+
+    PR 550: Adding clear links to the unicode documentation so that users can find the valid values for the \p{} syntax
+
+    PR 651: Ignore the case flags of uncased characters when checking the firstset
+
+    Git issue 634: VERBOSE mode ignores non-ASCII whitespace in VERSION0 (PR 652)
+
+Version 2026.11.25:
+
+    PR 647: Use sparse active-repeat checkpoints in push_repeats/pop_repeats and guard resets
+
+    PR 648: Do not add out-of-line CALL_REF widths after SUCCESS to enclosing min_width
+
+Version 2026.11.24:
+
+    PR 646: Fix use-after-free of Capture objects kept past expandf/subf
+
+Version 2026.11.23:
+
+    Git issue 642: `[^a]|[^b]` matches like `[^ab]`, and negated sets miss matches next to `(?i:...)`
+
+    PR 644: SEGV in Match.fuzzy_changes with BESTMATCH+POSIX: restore_best_match didn't restore total_errors
+
+Version 2026.11.19:
+
+    PR 638: findall: return strings for a single group that repeats
+
+    PR 639: Fix locking of scanner/splitter state shared across threads
+
+Version 2026.11.18:
+
+    Git issue 637: regex.WORD \b does not follow Unicode 17 default word boundaries
+
+Version 2026.11.15:
+
+    Git issue 636: \X splits Indic conjuncts since 2026.11.7 (GB9c never applies)
+
+    PR 635: Fix out-of-bounds read in the partial-match string search
+
+Version 2026.11.9:
+
+    Git issue 632: AttributeError: 'AnyAll' object has no attribute 'rebuild' for [^\d\D] with IGNORECASE
+
+    Git issue 633: TypeError from optimise() (unexpected keyword 'in_set') for (?V1)[a&&[\PL\pL]] with IGNORECASE
+
+Version 2026.11.8:
+
+    Git issue 625: KeyError instead of ValueError when both VERSION0 and VERSION1 flags are given
+
+    Git issue 626: \X does not apply Unicode 18.0.0's changed GB9c (10 GraphemeBreakTest-18.0.0 cases fail)
+
+    Updated main.yml to build manylinux2014 wheels on Python 3.11.
+
+    Git issue 629: SEGV (NULL pointer dereference) in Match.fuzzy_changes with POSIX+ASCII+IGNORECASE flags
+
+    Git issue 631: RuntimeError: invalid RE code when searching with (?r:(())a\G){i<2}
+
+    Git issue 630: RuntimeError: invalid RE code for a fuzzy limit of 2**32 or more
+
+Version: 2026.9.29
+
+    Updated to Unicode 18.0.0.
+
+    Switched to using stdbool.h and stdint.h.
+
+Version: 2026.9.19
+
+    Git issue 619: `Match.expand()` segfaults after `detach_string()` when the template references a group
+
+Version: 2026.9.10
+
+    Fixed version.
+
+Version: 2026.9.9
+
+    PR #615: Fix Python API error propagation in match helpers
+
+    PR #616: Preserve Python Exceptions in Input Decoding and String Detachment
+
+    PR #617: Prevent Invalid Pointer Use and Exception State Corruption in Byte String Joining
+
+    PR #618: Propagate Allocation and Internal Errors During Pattern Compilation and Scanner Execution
+
+Version: 2026.9.3
+
+    New version of cibuildwheel no longer supports building for free-threaded Python 3.13.
+
+Version: 2026.9.2
+
+    New version of cibuildwheel no longer needs nor supports cpython-freethreading option.
+
+Version: 2026.9.1
+
+    Updated cibuildwheel.
+    Support Python 3.15.
+
+Version: 2026.8.31
+
+    Fixed version.
+
+Version: 2026.8.30
+
+    Git issue 611: Heap out-of-bounds write at compile time
+    Git issue 612: count_one() size underflow through the stale required-string cache
+    Git issue 613: (*SKIP) inside an atomic group, plus an equality-only scan stop
+    Git issue 614: build_GROUP() does not propagate the match direction
+
+Version: 2026.8.12
+
+    Support Python 3.15.
+
+Version: 2026.7.19
+
+    Git issue 607: SIGSEGV: NULL pointer dereference in `basic_match()` when `(?R)`/`(?0)` recursion is used inside a fuzzy-matching quantifier
+    Git issue 608: SIGSEGV: out-of-bounds read in `bytes1_char_at()` with `DOTALL` + a fuzzy constraint + `(?r)` reverse-direction matching
+
+Version: 2026.7.10
+
+    Clarified that the POSIX flag makes it look for only the longest overall match.
+
+    Git issue 606: `regex`'s compiled-pattern cache eviction is not free-threading-safe
+
+Version: 2026.6.28
+
+	Git issue 604: regex fails on free-threading python because setlocale is not thread-safe
+
+Version: 2026.5.9
+
+    Reverse matching with full unicode casefolding could lead to out-of-range string indexes.
+
+Version: 2026.4.4
+
+    A fix for older Python versions before free-threading was  supported.
+
+Version: 2026.4.3
+
+    More fixes for free-threading.
+
+Version: 2026.3.32
+
+    Fixed segfault.
+
+Version: 2026.3.31
+
+    Fixed bug again.
+
+Version: 2026.3.30
+
+    Fixed bug.
+
+Version: 2026.3.28
+
+    Fixed version.
+
+Version: 2026.3.27
+
+    Various fixes, including ones to improve free-threading support.
+
+Version: 2026.2.28
+
+    Replaced atomic operations with mutex on pattern object for free-threaded Python.
+
+Version: 2026.2.26
+
+    PR #598: Fix race condition in storage caching with atomic operations.
+
+    Replaced use of PyUnicode_GET_LENGTH with PyUnicode_GetLength.
+
+Version: 2026.2.19
+
+    Added \z as alias of \Z, like in re module.
+
+    Added prefixmatch as alias of match, like in re module.
+
+Version: 2026.1.15
+
+    Re-uploaded.
+
+Version: 2026.1.14
+
+    Git issue 596: Specifying {e<=0} causes ca 210× slow-down.
+
+    Added RISC-V wheels.
+
+Version: 2025.11.3
+
+    Git issue 594: Support relative PARNO in recursive subpatterns.
+
+Version: 2025.10.23
+
+    'setup.py' was missing from the source distribution.
+
+Version: 2025.10.22
+
+    Fixed test in main.yml.
+
+Version: 2025.10.21
+
+    Moved tests into subfolder.
+
+Version: 2025.10.20
+
+    Re-organised files.
+
+    Updated to Unicode 17.0.0.
+
+Version: 2025.9.20
+
+    Enable free-threading support in cibuildwheel in another place.
+
+Version: 2025.9.19
+
+    Enable free-threading support in cibuildwheel.
+
+Version: 2025.9.18
+
+    Git issue 565: Support the free-threaded build of CPython 3.13
+
+Version: 2025.9.1
+
+    Git PR 585: Fix AttributeError: 'AnyAll' object has no attribute '_key'
+
+Version: 2025.8.29
+
+    Git issue 584: AttributeError: 'AnyAll' object has no attribute 'positive'
+
+Version: 2025.7.34
+
+    Git issue 575: Issues with ASCII/Unicode modifiers
+
+Version: 2025.7.33
+
+    Updated main.yml and pyproject.toml.
+
+Version: 2025.7.32
+
+    Git issue 580: Regression in v2025.7.31: \P{L} no longer matches in simple patterns
+
+Version: 2025.7.31
+
+    Further updates to main.yml.
+
+Version: 2025.7.30
+
+    Updated main.yml and pyproject.toml.
+
+Version: 2025.7.29
+
+    Git issue 572: Inline ASCII modifier doesn't seem to affect anything
+
+Version: 2025.5.19
+
+    Changed how main.yml skips unwanted Arch builds.
+
+Version: 2025.5.18
+
+    Updated main.yml to build Windows ARM64/aarch64 wheel.
+
+    Updated licence text format in pyproject.toml.
+
+Version: 2025.2.13
+
+    Dropping support for Python 3.8 and removing it from main.yml.
+
+Version: 2025.2.12
+
+    Further fixes to main.yml.
+
+Version: 2025.2.11
+
+    Updated main.yml to Artifacts v4.
+
+Version: 2025.2.10
+
+    Git issue 551: Infinite loop on V1 search
+
+    It's catastrophic backtracking due to the possibilities of full casefolding.
+
+    Replacing `[\s\S]` with `(?s:.)` can help, but a proper fix would be more difficult.
+
 Version: 2024.11.7
 
     Updated pyproject.toml and setup.py according to PEP 517.
