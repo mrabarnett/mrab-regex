@@ -2619,6 +2619,22 @@ xyzabc
         self.assertEqual(regex.search(r"^\L<options>$", "", options=[]).span(),
           (0, 0))
 
+    def test_fuzzy_insertion_at_word_boundary(self):
+        # Git issue 563: advancing past the insertion also skips the word
+        # boundary, so it cannot recover the match.
+        pattern = r"\m(?:Y){i}\M"
+        for flags in (0, regex.WORD):
+            with self.subTest(flags=flags):
+                self.assertEqual(regex.findall(pattern, "XY YX", flags),
+                  ["XY", "YX"])
+
+    def test_reverse_fuzzy_insertion_at_word_boundary(self):
+        pattern = r"\m(?:Y){i}\M"
+        for flags in (regex.REVERSE, regex.REVERSE | regex.WORD):
+            with self.subTest(flags=flags):
+                self.assertEqual(regex.findall(pattern, "XY YX", flags),
+                  ["YX", "XY"])
+
     def test_fuzzy(self):
         # Some tests borrowed from TRE library tests.
         self.assertEqual(repr(type(regex.compile('(fou){s,e<=1}'))),
@@ -4847,6 +4863,25 @@ thing
 
         with self.assertRaises(TypeError):
             _regex.compile(None, 0, None, {}, {}, {}, [], 0, None, 0, 0)
+    def test_recompile_named_lists_nondict(self):
+        import regex._regex as _regex
+
+        args = list(regex.compile("a")._pickled_data)
+        args[5] = []
+        with self.assertRaises(TypeError):
+            _regex.compile(*args)
+    def test_pattern_sizeof_overflow(self):
+        import regex._regex as _regex
+
+        class BadSize(bytes):
+            def __sizeof__(self):
+                return 1 << 100
+
+        args = list(regex.compile("a")._pickled_data)
+        args[2] = BadSize(args[2])
+        pattern = _regex.compile(*args)
+        with self.assertRaises(OverflowError):
+            pattern.__sizeof__()
 
 def test_main():
     unittest.main(verbosity=2)

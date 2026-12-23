@@ -1,3 +1,7 @@
+Unreleased:
+
+    Git issue 563: Allow an initial fuzzy insertion after a word boundary assertion.
+
 Version 2026.12.19:
 
     Fixed possible problem with timeout (couldn't reproduce locally).
