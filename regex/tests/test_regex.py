@@ -4858,6 +4858,13 @@ thing
         )
         self.assertEqual([m.group("n") for m in rev_pat.finditer("a 1.2 b 34.56 c")], ["34.56", "1.2"])
 
+    def test_recompile_named_lists_nondict(self):
+        import regex._regex as _regex
+
+        args = list(regex.compile("a")._pickled_data)
+        args[5] = []
+        with self.assertRaises(TypeError):
+            _regex.compile(*args)
     def test_pattern_sizeof_overflow(self):
         import regex._regex as _regex
 
