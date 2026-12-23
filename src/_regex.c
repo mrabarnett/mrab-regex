@@ -10219,6 +10219,24 @@ Py_LOCAL_INLINE(bool) fuzzy_ext_match_group_fld(RE_State* state, RE_Node*
     return true;
 }
 
+/* A word assertion at the start may stop matching if we advance past an
+ * initial insertion. Otherwise, prefer to start searching one character later.
+ */
+Py_LOCAL_INLINE(bool) permit_fuzzy_insertion(RE_State* state, bool search) {
+    if (!search || state->text_pos != state->search_anchor)
+        return true;
+
+    switch (state->pattern->start_test->op) {
+    case RE_OP_START_OF_WORD:
+    case RE_OP_END_OF_WORD:
+    case RE_OP_DEFAULT_START_OF_WORD:
+    case RE_OP_DEFAULT_END_OF_WORD:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /* Checks a fuzzy match of an item. */
 Py_LOCAL_INLINE(int) next_fuzzy_match_item(RE_State* state, RE_FuzzyData* data,
   bool is_string, int8_t step) {
@@ -10315,10 +10333,7 @@ Py_LOCAL_INLINE(int) fuzzy_match_item(RE_State* state, bool search, RE_Node**
     } else
         data.step = step;
 
-    /* Permit insertion except initially when searching (it's better just to
-     * start searching one character later).
-     */
-    data.permit_insertion = !search || state->text_pos != state->search_anchor;
+    data.permit_insertion = permit_fuzzy_insertion(state, search);
 
     for (data.fuzzy_type = 0; data.fuzzy_type < RE_FUZZY_COUNT;
       data.fuzzy_type++) {
@@ -10399,10 +10414,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_item(RE_State* state, uint8_t op, bool
         --state->capture_change;
     }
 
-    /* Permit insertion except initially when searching (it's better just to
-     * start searching one character later).
-     */
-    data.permit_insertion = !search || state->text_pos != state->search_anchor;
+    data.permit_insertion = permit_fuzzy_insertion(state, search);
 
     step = advance ? data.step : 0;
 
@@ -10554,10 +10566,7 @@ Py_LOCAL_INLINE(int) fuzzy_match_string(RE_State* state, bool search, RE_Node*
     data.new_string_pos = *string_pos;
     data.step = step;
 
-    /* Permit insertion except initially when searching (it's better just to
-     * start searching one character later).
-     */
-    data.permit_insertion = !search || state->text_pos != state->search_anchor;
+    data.permit_insertion = permit_fuzzy_insertion(state, search);
 
     for (data.fuzzy_type = 0; data.fuzzy_type < RE_FUZZY_COUNT;
       data.fuzzy_type++) {
@@ -10635,10 +10644,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_string(RE_State* state, uint8_t op,
     --fuzzy_counts[data.fuzzy_type];
     --state->capture_change;
 
-    /* Permit insertion except initially when searching (it's better just to
-     * start searching one character later).
-     */
-    data.permit_insertion = !search || state->text_pos != state->search_anchor;
+    data.permit_insertion = permit_fuzzy_insertion(state, search);
 
     for (++data.fuzzy_type; data.fuzzy_type < RE_FUZZY_COUNT;
       data.fuzzy_type++) {
@@ -10762,10 +10768,7 @@ Py_LOCAL_INLINE(int) fuzzy_match_string_fld(RE_State* state, bool search,
     data.folded_len = folded_len;
     data.step = step;
 
-    /* Permit insertion except initially when searching (it's better just to
-     * start searching one character later).
-     */
-    data.permit_insertion = !search || state->text_pos != state->search_anchor;
+    data.permit_insertion = permit_fuzzy_insertion(state, search);
 
     if (step > 0) {
         if (data.new_folded_pos != 0)
@@ -10865,10 +10868,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_string_fld(RE_State* state, uint8_t op,
     --fuzzy_counts[data.fuzzy_type];
     --state->capture_change;
 
-    /* Permit insertion except initially when searching (it's better just to
-     * start searching one character later).
-     */
-    data.permit_insertion = !search || state->text_pos != state->search_anchor;
+    data.permit_insertion = permit_fuzzy_insertion(state, search);
 
     if (data.step > 0) {
         if (data.new_folded_pos != 0)
@@ -11009,10 +11009,7 @@ Py_LOCAL_INLINE(int) fuzzy_match_group_fld(RE_State* state, bool search,
     data.new_gfolded_pos = *gfolded_pos;
     data.step = step;
 
-    /* Permit insertion except initially when searching (it's better just to
-     * start searching one character later).
-     */
-    data.permit_insertion = !search || state->text_pos != state->search_anchor;
+    data.permit_insertion = permit_fuzzy_insertion(state, search);
 
     if (data.step > 0) {
         if (data.new_folded_pos != 0)
@@ -11126,10 +11123,7 @@ Py_LOCAL_INLINE(int) retry_fuzzy_match_group_fld(RE_State* state, uint8_t op,
     --fuzzy_counts[data.fuzzy_type];
     --state->capture_change;
 
-    /* Permit insertion except initially when searching (it's better just to
-     * start searching one character later).
-     */
-    data.permit_insertion = !search || state->text_pos != state->search_anchor
+    data.permit_insertion = permit_fuzzy_insertion(state, search)
       || data.new_folded_pos != data.folded_len;
 
     for (++data.fuzzy_type; data.fuzzy_type < RE_FUZZY_COUNT;
@@ -22777,8 +22771,11 @@ static PyObject* pattern_sizeof(PatternObject* self, PyObject* args) {
     if (!result)
         return NULL;
 
-    size += PyLong_AsSize_t(result);
+    size_t code_size = PyLong_AsSize_t(result);
     Py_DECREF(result);
+    if (code_size == (size_t)-1 && PyErr_Occurred())
+        return NULL;
+    size += code_size;
 
     size += self->call_ref_info_count * sizeof(RE_CallRefInfo);
 
