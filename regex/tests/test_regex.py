@@ -4858,6 +4858,19 @@ thing
         )
         self.assertEqual([m.group("n") for m in rev_pat.finditer("a 1.2 b 34.56 c")], ["34.56", "1.2"])
 
+    def test_pattern_sizeof_overflow(self):
+        import regex._regex as _regex
+
+        class BadSize(bytes):
+            def __sizeof__(self):
+                return 1 << 100
+
+        args = list(regex.compile("a")._pickled_data)
+        args[2] = BadSize(args[2])
+        pattern = _regex.compile(*args)
+        with self.assertRaises(OverflowError):
+            pattern.__sizeof__()
+
 def test_main():
     unittest.main(verbosity=2)
 

@@ -22771,8 +22771,11 @@ static PyObject* pattern_sizeof(PatternObject* self, PyObject* args) {
     if (!result)
         return NULL;
 
-    size += PyLong_AsSize_t(result);
+    size_t code_size = PyLong_AsSize_t(result);
     Py_DECREF(result);
+    if (code_size == (size_t)-1 && PyErr_Occurred())
+        return NULL;
+    size += code_size;
 
     size += self->call_ref_info_count * sizeof(RE_CallRefInfo);
 
