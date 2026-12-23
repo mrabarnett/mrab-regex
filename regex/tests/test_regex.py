@@ -4842,6 +4842,12 @@ thing
         )
         self.assertEqual([m.group("n") for m in rev_pat.finditer("a 1.2 b 34.56 c")], ["34.56", "1.2"])
 
+    def test_recompile_code_list_nonlist(self):
+        import regex._regex as _regex
+
+        with self.assertRaises(TypeError):
+            _regex.compile(None, 0, None, {}, {}, {}, [], 0, None, 0, 0)
+
 def test_main():
     unittest.main(verbosity=2)
 

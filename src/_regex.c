@@ -26304,6 +26304,13 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
         unpacked = false;
 
     /* Read the regex code. */
+    if (!PyList_Check(code_list)) {
+        PyErr_SetString(PyExc_TypeError, "code_list must be a list");
+        if (unpacked) {
+            Py_DECREF(code_list);
+        }
+        return NULL;
+    }
     code_len = PyList_Size(code_list);
     code = (RE_CODE*)re_alloc((size_t)code_len * sizeof(RE_CODE));
     if (!code) {
