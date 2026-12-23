@@ -1,6 +1,12 @@
-Unreleased:
+Version 2026.12.23:
 
-    Git issue 563: Allow an initial fuzzy insertion after a word boundary assertion.
+    PR 670: Git issue 563: Allow an initial fuzzy insertion after a word boundary assertion
+
+    PR 671: Fix overflow handling in Pattern.__sizeof__
+
+    PR 672: Validate named_lists in internal re_compile
+
+    PR 673: Validate code_list in internal re_compile
 
 Version 2026.12.19:
 

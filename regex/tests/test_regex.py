@@ -4863,6 +4863,7 @@ thing
 
         with self.assertRaises(TypeError):
             _regex.compile(None, 0, None, {}, {}, {}, [], 0, None, 0, 0)
+
     def test_recompile_named_lists_nondict(self):
         import regex._regex as _regex
 
@@ -4870,6 +4871,7 @@ thing
         args[5] = []
         with self.assertRaises(TypeError):
             _regex.compile(*args)
+
     def test_pattern_sizeof_overflow(self):
         import regex._regex as _regex
 
