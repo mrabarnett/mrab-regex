@@ -2619,6 +2619,22 @@ xyzabc
         self.assertEqual(regex.search(r"^\L<options>$", "", options=[]).span(),
           (0, 0))
 
+    def test_fuzzy_insertion_at_word_boundary(self):
+        # Git issue 563: advancing past the insertion also skips the word
+        # boundary, so it cannot recover the match.
+        pattern = r"\m(?:Y){i}\M"
+        for flags in (0, regex.WORD):
+            with self.subTest(flags=flags):
+                self.assertEqual(regex.findall(pattern, "XY YX", flags),
+                  ["XY", "YX"])
+
+    def test_reverse_fuzzy_insertion_at_word_boundary(self):
+        pattern = r"\m(?:Y){i}\M"
+        for flags in (regex.REVERSE, regex.REVERSE | regex.WORD):
+            with self.subTest(flags=flags):
+                self.assertEqual(regex.findall(pattern, "XY YX", flags),
+                  ["YX", "XY"])
+
     def test_fuzzy(self):
         # Some tests borrowed from TRE library tests.
         self.assertEqual(repr(type(regex.compile('(fou){s,e<=1}'))),
