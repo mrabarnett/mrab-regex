@@ -26271,6 +26271,11 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
       &req_offset, &required_chars, &req_flags, &public_group_count, &timeout))
         return NULL;
 
+    if (!PyDict_Check(named_lists)) {
+        PyErr_SetString(PyExc_TypeError, "named_lists must be a dict");
+        return NULL;
+    }
+
     if (timeout == Py_None)
         timeout_ticks = PY_SSIZE_T_MAX;
     else {
