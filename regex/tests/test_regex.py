@@ -4632,6 +4632,18 @@ thing
         self.assertEqual(regex.findall(r'[\d\D]', 'a1'), ['a', '1'])
         self.assertEqual(regex.findall(r'(?V1)[[^a][^b]]', 'ab'), ['a', 'b'])
 
+        # Git issue 675: Partial match reported for a lazy repeat when no continuation can match
+        self.assertEqual(regex.match(r"a\s*c", "ab", partial=True), None)
+        self.assertEqual(regex.match(r"a\s*?c", "ab", partial=True), None)
+        self.assertEqual(regex.match(r"a[ ]*c", "ab", partial=True), None)
+        self.assertEqual(regex.match(r"a[ ]*?c", "ab", partial=True), None)
+        self.assertEqual(regex.match(r"a\s?c", "ab", partial=True), None)
+        self.assertEqual(regex.match(r"a\s??c", "ab", partial=True), None)
+        self.assertEqual(regex.match(r"a\s+c", "ab", partial=True), None)
+        self.assertEqual(regex.match(r"a\s+?c", "ab", partial=True), None)
+        self.assertEqual(regex.fullmatch(r"a\s*c", "ab", partial=True), None)
+        self.assertEqual(regex.fullmatch(r"a\s*?c", "ab", partial=True), None)
+
     def test_fuzzy_ext(self):
         self.assertEqual(bool(regex.fullmatch(r'(?r)(?:a){e<=1:[a-z]}', 'e')),
           True)

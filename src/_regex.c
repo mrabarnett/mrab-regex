@@ -16687,16 +16687,9 @@ backtrack:
                     /* The tail is a character. We don't want to go off the end
                      * of the slice.
                      */
-                    limit = min_ssize_t(limit, state->slice_end - 1);
+                    limit = min_ssize_t(limit, state->slice_end);
 
                     for (;;) {
-                        if (pos + 1 >= state->text_end &&
-                          state->partial_side == RE_PARTIAL_RIGHT)
-                            return RE_ERROR_PARTIAL;
-
-                        if (pos >= limit)
-                            break;
-
                         status = match_one(state, repeated, pos);
                         if (status < 0)
                             return status;

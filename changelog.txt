@@ -1,3 +1,7 @@
+Version 2026.12.25:
+
+    Git issue 675: Partial match reported for a lazy repeat when no continuation can match
+
 Version 2026.12.23:
 
     PR 670: Git issue 563: Allow an initial fuzzy insertion after a word boundary assertion
