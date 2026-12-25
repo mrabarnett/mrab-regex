@@ -4619,6 +4619,33 @@ thing
         m = regex.search(r'(?:(?:a?)+){i<=1}x', 'bbxb')
         self.assertEqual((m.span(), m.fuzzy_counts), ((1, 3), (0, 1, 0)))
 
+        # A repeated body that can match an empty string by means of a fuzzy
+        # error used to repeat indefinitely (until MemoryError) because the
+        # error, which is permitted anew in every iteration, counted as a
+        # change.
+        m = regex.fullmatch(r'(?:(?:a){d<=1})*b', 'b')
+        self.assertEqual((m.span(), m.fuzzy_counts), ((0, 1), (0, 0, 1)))
+        m = regex.fullmatch(r'(?:(?:a){d<=1})*b', 'ab')
+        self.assertEqual(m.span(), (0, 2))
+        m = regex.fullmatch(r'(?r)b(?:(?:a){d<=1})*', 'b')
+        self.assertEqual(m.span(), (0, 1))
+        m = regex.fullmatch(r'(?:(?=(?:a){s<=1}))*bb', 'bb')
+        self.assertEqual(m.span(), (0, 2))
+        self.assertEqual(regex.fullmatch(r'(?:(?:a){d<=1})*?c', 'bb'), None)
+        self.assertEqual(regex.fullmatch(r'(?:(?:a){d<=1})*c', 'bb'), None)
+        # A change to a referenced group is still a change.
+        self.assertEqual(regex.fullmatch(r'((?:a){d<=1})+\1', 'b'), None)
+        m = regex.fullmatch(r'((?:a){e<=1})*\1b', 'b')
+        self.assertEqual((m.span(), m.span(1)), ((0, 1), (0, 0)))
+        # The minimum number of iterations is still performed.
+        m = regex.fullmatch(r'(?:(?:a){d<=1}){3}b', 'b')
+        self.assertEqual((m.span(), m.fuzzy_counts), ((0, 1), (0, 0, 3)))
+        m = regex.fullmatch(r'(?:(?:a){d<=1}){3,}b', 'ab')
+        self.assertEqual(m.span(), (0, 2))
+        # A repeat with a limit is unchanged.
+        m = regex.fullmatch(r'(?:(?:a){d<=1}){0,3}b', 'b')
+        self.assertEqual((m.span(), m.fuzzy_counts), ((0, 1), (0, 0, 3)))
+
         # A negated set that covers every character matched every character
         self.assertEqual(regex.findall(r'[^\d\D]', 'a1 '), [])
         self.assertEqual(regex.findall(r'[^\w\W]', 'a1 '), [])

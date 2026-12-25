@@ -180,6 +180,12 @@ typedef uint32_t RE_STATUS_T;
 #define RE_FUZZY_ERR 3
 #define RE_FUZZY_COUNT 3
 
+/* The value that's added to 'capture_change' when a capture group changes. A
+ * fuzzy error adds 1, so the upper half counts the changes to the groups and
+ * the lower half counts the errors.
+ */
+#define RE_GROUP_CHANGE ((size_t)1 << (sizeof(size_t) * 4))
+
 /* The various values in a FUZZY node. */
 #define RE_FUZZY_VAL_MIN_BASE 1
 #define RE_FUZZY_VAL_MIN_SUB (RE_FUZZY_VAL_MIN_BASE + RE_FUZZY_SUB)
@@ -517,7 +523,7 @@ typedef struct RE_State {
     RE_FuzzyChangesList fuzzy_changes;
     RE_FuzzyChangesList best_fuzzy_changes;
     RE_SearchPosition search_positions[MAX_SEARCH_POSITIONS]; /* Where the search matches next. */
-    size_t capture_change; /* Incremented every time a captive group changes. */
+    size_t capture_change; /* Changed every time a capture group changes or there's a fuzzy error. */
     Py_ssize_t req_pos; /* The position where the required string matched. */
     Py_ssize_t req_end; /* The end position where the required string matched. */
     Py_ssize_t timeout; /* The timeout in clock ticks. */
@@ -9696,6 +9702,20 @@ Py_LOCAL_INLINE(bool) is_repeat_guarded(RE_State* state, size_t index,
     return is_guarded(guard_list, text_pos);
 }
 
+/* Checks whether the body of an unlimited repeat could repeat indefinitely
+ * because all that it has changed is that there are more fuzzy errors.
+ *
+ * If the repeat isn't itself within a fuzzy section, then the errors were in a
+ * section within the body. Such a section starts with no errors each time, so
+ * another iteration could do the same again.
+ */
+Py_LOCAL_INLINE(bool) only_errors_changed(RE_State* state, RE_Node* node,
+  RE_RepeatData* rp_data) {
+    return ~node->values[2] == 0 && !state->fuzzy_node && state->text_pos ==
+      rp_data->start && state->capture_change / RE_GROUP_CHANGE ==
+      rp_data->capture_change / RE_GROUP_CHANGE;
+}
+
 /* Builds a Unicode string. */
 Py_LOCAL_INLINE(PyObject*) build_unicode_value(void* buffer, Py_ssize_t start,
   Py_ssize_t end, Py_ssize_t buffer_charsize) {
@@ -12692,7 +12712,8 @@ advance:
             if (changed && state->is_fuzzy && rp_data->count >=
               node->values[1])
                 changed = !(node->step == 1 ? state->text_pos >=
-                  state->slice_end : state->text_pos <= state->slice_start);
+                  state->slice_end : state->text_pos <= state->slice_start) &&
+                  !only_errors_changed(state, node, rp_data);
 
             /* The counts are of type size_t, so the format needs to specify
              * that.
@@ -12861,7 +12882,7 @@ advance:
 
                 if (pattern->group_info[private_index - 1].referenced &&
                   !same_span_as_group(group, span))
-                    ++state->capture_change;
+                    state->capture_change += RE_GROUP_CHANGE;
 
                 if (!save_capture(state, private_index, public_index, span))
                     return RE_ERROR_MEMORY;
@@ -12927,7 +12948,8 @@ advance:
             if (changed && state->is_fuzzy && rp_data->count >=
               node->values[1])
                 changed = !(node->step == 1 ? state->text_pos >=
-                  state->slice_end : state->text_pos <= state->slice_start);
+                  state->slice_end : state->text_pos <= state->slice_start) &&
+                  !only_errors_changed(state, node, rp_data);
 
             /* The counts are of type size_t, so the format needs to specify
              * that.
@@ -14744,7 +14766,7 @@ advance:
 
                 if (pattern->group_info[private_index - 1].referenced &&
                   !same_span_as_group(group, span))
-                    ++state->capture_change;
+                    state->capture_change += RE_GROUP_CHANGE;
 
                 if (!save_capture(state, private_index, public_index, span))
                     return RE_ERROR_MEMORY;
