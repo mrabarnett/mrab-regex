@@ -4811,6 +4811,10 @@ thing
         self.assertEqual((m.span(), m.partial), ((0, 5), True))
         self.assertEqual(regex.fullmatch(r'(?if)a.??first', 'abbfir',
           partial=True), None)
+        self.assertEqual(regex.fullmatch(r'(?if)a.??first', 'abbf',
+          partial=True), None)
+        self.assertEqual(regex.fullmatch(r'(?rif)first.??a', 'tbba',
+          partial=True), None)
 
     def test_line_ending(self):
       self.assertEqual(regex.findall(r'\R', '\r\n\n\x0B\f\r\x85\u2028\u2029'),
