@@ -4644,6 +4644,16 @@ thing
         self.assertEqual(regex.fullmatch(r"a\s*c", "ab", partial=True), None)
         self.assertEqual(regex.fullmatch(r"a\s*?c", "ab", partial=True), None)
 
+        # Git issue 676: With partial=True, `\b`, `\B` and `\m` at the end of the text are decided as if the text ended there
+        self.assertEqual(regex.match(r"=\b\w", "=", partial=True).span(), (0, 1))
+        self.assertEqual(regex.match(r"=(?=\w)\w", "=", partial=True).span(), (0, 1))
+        self.assertEqual(regex.match(r"=\w", "=", partial=True).span(), (0, 1))
+        self.assertEqual(regex.match(r"a\Bb", "a", partial=True).span(), (0, 1))
+        self.assertEqual(regex.match(r"=\m\w", "=", partial=True).span(), (0, 1))
+        self.assertEqual(regex.fullmatch(r"=\b\w", "=a").span(), (0, 2))
+        self.assertEqual(regex.fullmatch(r"a\Bb", "ab").span(), (0, 2))
+        self.assertEqual(regex.fullmatch(r"=\m\w", "=a").span(), (0, 2))
+
     def test_fuzzy_ext(self):
         self.assertEqual(bool(regex.fullmatch(r'(?r)(?:a){e<=1:[a-z]}', 'e')),
           True)

@@ -7100,6 +7100,9 @@ Py_LOCAL_INLINE(int) try_match_ANY_U_REV(RE_State* state, RE_Node* node,
 /* Checks whether a position is on a word boundary. */
 Py_LOCAL_INLINE(int) try_match_BOUNDARY(RE_State* state, RE_Node* node,
   Py_ssize_t text_pos) {
+    if (state->partial_side == RE_PARTIAL_RIGHT && text_pos >= state->text_end)
+        return RE_ERROR_PARTIAL;
+
     switch (ENCODING_KIND(node)) {
     case ASCII_ENCODING:
         return bool_as_status(ascii_encoding.at_boundary(state, text_pos) ==
@@ -7184,6 +7187,9 @@ Py_LOCAL_INLINE(int) try_match_DEFAULT_BOUNDARY(RE_State* state, RE_Node* node,
 /* Checks whether a position is at the default end of a word. */
 Py_LOCAL_INLINE(int) try_match_DEFAULT_END_OF_WORD(RE_State* state, RE_Node*
   node, Py_ssize_t text_pos) {
+    if (state->partial_side == RE_PARTIAL_RIGHT && text_pos >= state->text_end)
+        return RE_ERROR_PARTIAL;
+
     return bool_as_status(state->encoding->at_default_word_end(state,
       text_pos));
 }
@@ -7191,6 +7197,9 @@ Py_LOCAL_INLINE(int) try_match_DEFAULT_END_OF_WORD(RE_State* state, RE_Node*
 /* Checks whether a position is at the default start of a word. */
 Py_LOCAL_INLINE(int) try_match_DEFAULT_START_OF_WORD(RE_State* state, RE_Node*
   node, Py_ssize_t text_pos) {
+    if (state->partial_side == RE_PARTIAL_RIGHT && text_pos >= state->text_end)
+        return RE_ERROR_PARTIAL;
+
     return bool_as_status(state->encoding->at_default_word_start(state,
       text_pos));
 }
@@ -7231,6 +7240,9 @@ Py_LOCAL_INLINE(int) try_match_END_OF_STRING_LINE_U(RE_State* state, RE_Node*
 /* Checks whether a position is at the end of a word. */
 Py_LOCAL_INLINE(int) try_match_END_OF_WORD(RE_State* state, RE_Node* node,
   Py_ssize_t text_pos) {
+    if (state->partial_side == RE_PARTIAL_RIGHT && text_pos >= state->text_end)
+        return RE_ERROR_PARTIAL;
+
     return bool_as_status(state->encoding->at_word_end(state, text_pos));
 }
 
@@ -7467,6 +7479,9 @@ Py_LOCAL_INLINE(int) try_match_START_OF_STRING(RE_State* state, RE_Node* node,
 /* Checks whether a position is at the start of a word. */
 Py_LOCAL_INLINE(int) try_match_START_OF_WORD(RE_State* state, RE_Node* node,
   Py_ssize_t text_pos) {
+    if (state->partial_side == RE_PARTIAL_RIGHT && text_pos >= state->text_end)
+        return RE_ERROR_PARTIAL;
+
     return bool_as_status(state->encoding->at_word_start(state, text_pos));
 }
 
