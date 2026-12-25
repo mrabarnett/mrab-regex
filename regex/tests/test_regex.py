@@ -4907,6 +4907,18 @@ thing
         with self.assertRaises(OverflowError):
             pattern.__sizeof__()
 
+    def test_encoding_warning(self):
+        # Git issue 505: EncodingWarning when PYTHONWARNDEFAULTENCODING set
+        import os
+        import subprocess
+
+        # Run next to this copy of regex so that the child process imports it.
+        result = subprocess.run([sys.executable, "-X", "warn_default_encoding",
+          "-W", "error::EncodingWarning", "-c", "import regex; regex.compile('a')"],
+          capture_output=True, cwd=os.path.dirname(os.path.dirname(regex.__file__)))
+        self.assertEqual(result.returncode, 0,
+          result.stderr.decode(errors="replace"))
+
 def test_main():
     unittest.main(verbosity=2)
 

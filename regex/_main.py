@@ -430,7 +430,7 @@ def escape(pattern, special_only=True, literal_spaces=False):
 from regex import _regex_core
 from regex import _regex
 from threading import RLock as _RLock
-from locale import getpreferredencoding as _getpreferredencoding
+from locale import getencoding as _getencoding
 from regex._regex_core import *
 from regex._regex_core import (_ALL_VERSIONS, _ALL_ENCODINGS, _FirstSetError,
   _UnscopedFlagSet, _check_group_features, _compile_firstset,
@@ -476,7 +476,7 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it, timeout=None):
     locale_key = (type(pattern), pattern)
     if _locale_sensitive.get(locale_key, True) or (flags & LOCALE) != 0:
         # This pattern is, or might be, locale-sensitive.
-        pattern_locale = _getpreferredencoding(False)
+        pattern_locale = _getencoding()
     else:
         # This pattern is definitely not locale-sensitive.
         pattern_locale = None
