@@ -3200,6 +3200,58 @@ xyzabc
         self.assertEqual((m.span(), m.partial), ((2, 3), True))
         self.assertEqual(regex.search(r'(?sr)(?:ab){e<=1}.', ''), None)
 
+    def test_issue_675(self):
+        # A lazy repeat must not report a partial match unless its body can
+        # consume the text before the truncated tail.
+        for pattern in (r'a\s*?c', r'a\s??c', r'a[ ]*?c',
+          r'a\s{0,3}?c', r'a(?:\s)*?c', r'a\s*?cd'):
+            self.assertEqual(regex.match(pattern, 'ab', partial=True), None)
+
+        self.assertEqual(regex.fullmatch(r'a\s*?c', 'ab', partial=True),
+          None)
+        self.assertEqual(regex.match(r'a\s+?c', 'ab', partial=True), None)
+
+        # Multi-character repeats and bounded repeats agree with their greedy
+        # forms.
+        for lazy, greedy, string in ((r'a(?:xy)*?c', r'a(?:xy)*c', 'ab'),
+          (r'a(?:xy){0,3}?c', r'a(?:xy){0,3}c', 'ab'),
+          (r'a\s{0,3}?c', r'a\s{0,3}c', 'ab'),
+          (r'a\s{0,1}?c', r'a\s{0,1}c', 'a  '),
+          (r'a\s{0,1}?cd', r'a\s{0,1}cd', 'a  ')):
+            self.assertEqual(regex.match(lazy, string, partial=True),
+              regex.match(greedy, string, partial=True))
+
+        # Reverse matching has the same requirement.
+        self.assertEqual(regex.match(r'(?r)c\s*?a', 'ba', partial=True),
+          None)
+        self.assertEqual(regex.match(r'(?r)c\s*a', 'ba', partial=True), None)
+        self.assertEqual(regex.fullmatch(r'(?r)cd\s*?a', 'ba', partial=True),
+          None)
+
+        lazy = regex.search(r'(?r)cd\s*?a', 'baxx', partial=True)
+        greedy = regex.search(r'(?r)cd\s*a', 'baxx', partial=True)
+        self.assertEqual((lazy.span(), lazy.partial),
+          (greedy.span(), greedy.partial))
+
+        # search() may fall back to an empty partial match at the truncation
+        # point, but lazy and greedy repeats must agree.
+        lazy = regex.search(r'a\s*?c', 'xxab', partial=True)
+        greedy = regex.search(r'a\s*c', 'xxab', partial=True)
+        self.assertEqual((lazy.span(), lazy.partial),
+          (greedy.span(), greedy.partial))
+
+        # Genuine partial and complete matches still work.
+        for pattern, string, span in ((r'a\s*?c', 'a', (0, 1)),
+          (r'a\s*?c', 'a  ', (0, 3)),
+          (r'a.*?c', 'ab', (0, 2)),
+          (r'a(?:xy)*?c', 'axy', (0, 3)),
+          (r'(?r)c\s*?a', '  a', (0, 3))):
+            match = regex.match(pattern, string, partial=True)
+            self.assertEqual((match.span(), match.partial), (span, True))
+
+        match = regex.match(r'a\s*?c', 'a c', partial=True)
+        self.assertEqual((match.span(), match.partial), ((0, 3), False))
+
     def test_hg_bugs(self):
         # Hg issue 28: regex.compile("(?>b)") causes "TypeError: 'Character'
         # object is not subscriptable"

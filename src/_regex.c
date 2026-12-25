@@ -16690,12 +16690,21 @@ backtrack:
                     limit = min_ssize_t(limit, state->slice_end - 1);
 
                     for (;;) {
-                        if (pos + 1 >= state->text_end &&
-                          state->partial_side == RE_PARTIAL_RIGHT)
-                            return RE_ERROR_PARTIAL;
+                        if (pos >= limit) {
+                            if ((size_t)abs_ssize_t(pos - state->text_pos) <
+                              max_count && pos < state->text_end && pos + 1 >=
+                              state->text_end &&
+                              state->partial_side == RE_PARTIAL_RIGHT) {
+                                status = match_one(state, repeated, pos);
+                                if (status < 0)
+                                    return status;
 
-                        if (pos >= limit)
+                                if (status == RE_ERROR_SUCCESS)
+                                    return RE_ERROR_PARTIAL;
+                            }
+
                             break;
+                        }
 
                         status = match_one(state, repeated, pos);
                         if (status < 0)
@@ -16727,12 +16736,21 @@ backtrack:
                     limit = min_ssize_t(limit, state->slice_end - 1);
 
                     for (;;) {
-                        if (pos + 1 >= state->text_end &&
-                          state->partial_side == RE_PARTIAL_RIGHT)
-                            return RE_ERROR_PARTIAL;
+                        if (pos >= limit) {
+                            if ((size_t)abs_ssize_t(pos - state->text_pos) <
+                              max_count && pos < state->text_end && pos + 1 >=
+                              state->text_end &&
+                              state->partial_side == RE_PARTIAL_RIGHT) {
+                                status = match_one(state, repeated, pos);
+                                if (status < 0)
+                                    return status;
 
-                        if (pos >= limit)
+                                if (status == RE_ERROR_SUCCESS)
+                                    return RE_ERROR_PARTIAL;
+                            }
+
                             break;
+                        }
 
                         status = match_one(state, repeated, pos);
                         if (status < 0)
@@ -16765,12 +16783,21 @@ backtrack:
                     limit = max_ssize_t(limit, state->slice_start + 1);
 
                     for (;;) {
-                        if (pos - 1 <= state->text_start && state->partial_side ==
-                          RE_PARTIAL_LEFT)
-                            return RE_ERROR_PARTIAL;
+                        if (pos <= limit) {
+                            if ((size_t)abs_ssize_t(pos - state->text_pos) <
+                              max_count && pos > state->text_start && pos - 1 <=
+                              state->text_start &&
+                              state->partial_side == RE_PARTIAL_LEFT) {
+                                status = match_one(state, repeated, pos);
+                                if (status < 0)
+                                    return status;
 
-                        if (pos <= limit)
+                                if (status == RE_ERROR_SUCCESS)
+                                    return RE_ERROR_PARTIAL;
+                            }
+
                             break;
+                        }
 
                         status = match_one(state, repeated, pos);
                         if (status < 0)
@@ -16803,12 +16830,21 @@ backtrack:
                     limit = max_ssize_t(limit, state->slice_start + 1);
 
                     for (;;) {
-                        if (pos - 1 <= state->text_start && state->partial_side ==
-                          RE_PARTIAL_LEFT)
-                            return RE_ERROR_PARTIAL;
+                        if (pos <= limit) {
+                            if ((size_t)abs_ssize_t(pos - state->text_pos) <
+                              max_count && pos > state->text_start && pos - 1 <=
+                              state->text_start &&
+                              state->partial_side == RE_PARTIAL_LEFT) {
+                                status = match_one(state, repeated, pos);
+                                if (status < 0)
+                                    return status;
 
-                        if (pos <= limit)
+                                if (status == RE_ERROR_SUCCESS)
+                                    return RE_ERROR_PARTIAL;
+                            }
+
                             break;
+                        }
 
                         status = match_one(state, repeated, pos);
                         if (status < 0)
@@ -16850,10 +16886,11 @@ backtrack:
                         /* Look for the tail string. */
                         found = string_search(state, test, pos + 1, limit +
                           length, true, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
-
                         if (found < 0)
+                            break;
+
+                        if ((size_t)abs_ssize_t(found - state->text_pos) >
+                          max_count)
                             break;
 
                         if (repeated->op == RE_OP_ANY_ALL)
@@ -16877,6 +16914,9 @@ backtrack:
                                  */
                                 break;
                         }
+
+                        if (is_partial)
+                            return RE_ERROR_PARTIAL;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
@@ -16905,10 +16945,11 @@ backtrack:
                         /* Look for the tail string. */
                         found = string_search_fld(state, test, pos + 1, limit,
                           &new_pos, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
-
                         if (found < 0)
+                            break;
+
+                        if ((size_t)abs_ssize_t(found - state->text_pos) >
+                          max_count)
                             break;
 
                         if (repeated->op == RE_OP_ANY_ALL)
@@ -16932,6 +16973,9 @@ backtrack:
                                  */
                                 break;
                         }
+
+                        if (is_partial)
+                            return RE_ERROR_PARTIAL;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
@@ -16960,10 +17004,11 @@ backtrack:
                         /* Look for the tail string. */
                         found = string_search_fld_rev(state, test, pos - 1,
                           limit, &new_pos, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
-
                         if (found < 0)
+                            break;
+
+                        if ((size_t)abs_ssize_t(found - state->text_pos) >
+                          max_count)
                             break;
 
                         if (repeated->op == RE_OP_ANY_ALL)
@@ -16987,6 +17032,9 @@ backtrack:
                                  */
                                 break;
                         }
+
+                        if (is_partial)
+                            return RE_ERROR_PARTIAL;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
@@ -17019,10 +17067,11 @@ backtrack:
                         /* Look for the tail string. */
                         found = string_search_ign(state, test, pos + 1, limit +
                           length, true, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
-
                         if (found < 0)
+                            break;
+
+                        if ((size_t)abs_ssize_t(found - state->text_pos) >
+                          max_count)
                             break;
 
                         if (repeated->op == RE_OP_ANY_ALL)
@@ -17046,6 +17095,9 @@ backtrack:
                                  */
                                 break;
                         }
+
+                        if (is_partial)
+                            return RE_ERROR_PARTIAL;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
@@ -17076,10 +17128,11 @@ backtrack:
                         /* Look for the tail string. */
                         found = string_search_ign_rev(state, test, pos - 1,
                           limit - length, true, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
-
                         if (found < 0)
+                            break;
+
+                        if ((size_t)abs_ssize_t(found - state->text_pos) >
+                          max_count)
                             break;
 
                         if (repeated->op == RE_OP_ANY_ALL)
@@ -17103,6 +17156,9 @@ backtrack:
                                  */
                                 break;
                         }
+
+                        if (is_partial)
+                            return RE_ERROR_PARTIAL;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
@@ -17133,10 +17189,11 @@ backtrack:
                         /* Look for the tail string. */
                         found = string_search_rev(state, test, pos - 1, limit -
                           length, true, &is_partial);
-                        if (is_partial)
-                            return RE_ERROR_PARTIAL;
-
                         if (found < 0)
+                            break;
+
+                        if ((size_t)abs_ssize_t(found - state->text_pos) >
+                          max_count)
                             break;
 
                         if (repeated->op == RE_OP_ANY_ALL)
@@ -17160,6 +17217,9 @@ backtrack:
                                  */
                                 break;
                         }
+
+                        if (is_partial)
+                            return RE_ERROR_PARTIAL;
 
                         if (!is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
