@@ -2565,6 +2565,42 @@ xyzabc
                         self.fail("{} not matching {}".format(ascii(ch1),
                           ascii(ch2)))
 
+    def test_pattern_equality(self):
+        # The cache is optional, so equal patterns need not be the same object.
+        a = regex.compile('[a-z]', cache_pattern=False)
+        b = regex.compile('[a-z]')
+        self.assertIsNot(a, b)
+        self.assertEqual(a, b)
+        self.assertFalse(a != b)
+        self.assertEqual({a: 1}[b], 1)
+        self.assertNotEqual(a, regex.compile(b'[a-z]'))
+        self.assertNotEqual(a, regex.compile('[a-z]', regex.I))
+        self.assertNotEqual(a, regex.compile('[A-Z]'))
+        self.assertNotEqual(a, '[a-z]')
+        with self.assertRaises(TypeError):
+            a < b
+
+        options = ['ab', 'ef', 'xy']
+        a = regex.compile(r'\L<words>', words=options, cache_pattern=False)
+        b = regex.compile(r'\L<words>', words=list(options), cache_pattern=False)
+        table = {a: 1}
+        self.assertEqual(table[b], 1)
+        self.assertEqual(table[pickle.loads(pickle.dumps(a))], 1)
+        self.assertNotEqual(a, regex.compile(r'\L<words>', words=['ab']))
+        a.named_lists["words"] = ["new label"]
+        self.assertEqual(table[pickle.loads(pickle.dumps(a))], 1)
+        self.assertEqual(table[b], 1)
+        self.assertIsNotNone(a.fullmatch('xy'))
+
+        # The list can have the same members in both programs but give
+        # different fuzzy matches when equal-length alternatives change order.
+        pattern = r'(?:\L<words>){e<=1}'
+        a = regex.compile(pattern, words=['ab', 'ba'], cache_pattern=False)
+        b = regex.compile(pattern, words=['ba', 'ab'], cache_pattern=False)
+        self.assertNotEqual(a.fullmatch('aa').fuzzy_changes,
+          b.fullmatch('aa').fuzzy_changes)
+        self.assertNotEqual(a, b)
+
     def test_named_lists(self):
         options = ["one", "two", "three"]
         self.assertEqual(regex.match(r"333\L<bar>444", "333one444",
