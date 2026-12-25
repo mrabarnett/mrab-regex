@@ -20715,9 +20715,9 @@ static PyObject* match_fuzzy_counts(PyObject* self_, void* unused) {
 /* MatchObject's 'fuzzy_changes' attribute. */
 static PyObject* match_fuzzy_changes(PyObject* self_, void* unused) {
     MatchObject* self;
-    PyObject* sub_changes;
-    PyObject* ins_changes;
-    PyObject* del_changes;
+    PyObject* sub_changes = NULL;
+    PyObject* ins_changes = NULL;
+    PyObject* del_changes = NULL;
     size_t count;
     Py_ssize_t offset;
     size_t i;
@@ -20726,9 +20726,13 @@ static PyObject* match_fuzzy_changes(PyObject* self_, void* unused) {
     self = (MatchObject*)self_;
 
     sub_changes = PyList_New(0);
+    if (!sub_changes)
+        goto error;
     ins_changes = PyList_New(0);
+    if (!ins_changes)
+        goto error;
     del_changes = PyList_New(0);
-    if (!sub_changes || !ins_changes || !del_changes)
+    if (!del_changes)
         goto error;
 
     count = self->fuzzy_counts[RE_FUZZY_SUB] + self->fuzzy_counts[RE_FUZZY_INS]
@@ -26966,6 +26970,7 @@ PyMODINIT_FUNC PyInit__regex(void) {
     PyObject* m;
     PyObject* d;
     PyObject* x;
+    int status;
 
 #if defined(VERBOSE)
     /* Unbuffered in case it crashes! */
@@ -27045,22 +27050,28 @@ PyMODINIT_FUNC PyInit__regex(void) {
     if (!x)
         goto error;
 
-    PyDict_SetItemString(d, "MAGIC", x);
+    status = PyDict_SetItemString(d, "MAGIC", x);
     Py_DECREF(x);
+    if (status < 0)
+        goto error;
 
     x = PyLong_FromLong(sizeof(RE_CODE));
     if (!x)
         goto error;
 
-    PyDict_SetItemString(d, "CODE_SIZE", x);
+    status = PyDict_SetItemString(d, "CODE_SIZE", x);
     Py_DECREF(x);
+    if (status < 0)
+        goto error;
 
     x = PyUnicode_FromString(copyright);
     if (!x)
         goto error;
 
-    PyDict_SetItemString(d, "copyright", x);
+    status = PyDict_SetItemString(d, "copyright", x);
     Py_DECREF(x);
+    if (status < 0)
+        goto error;
 
     /* Initialise the property dictionary. */
     if (!init_property_dict())

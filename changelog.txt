@@ -4,6 +4,8 @@ Version 2026.12.25:
 
     Git issue 676: With partial=True, `\b`, `\B` and `\m` at the end of the text are decided as if the text ended there
 
+    PR 678: Check allocation and module-init failures in match_fuzzy_changes and PyInit__regex
+
 Version 2026.12.23:
 
     PR 670: Git issue 563: Allow an initial fuzzy insertion after a word boundary assertion
