@@ -4631,9 +4631,14 @@ thing
         self.assertEqual(m.span(), (0, 1))
         m = regex.fullmatch(r'(?:(?=(?:a){s<=1}))*bb', 'bb')
         self.assertEqual(m.span(), (0, 2))
-        self.assertEqual(regex.fullmatch(r'(?:(?:a){d<=1})*?c', 'bb'), None)
-        self.assertEqual(regex.fullmatch(r'(?:(?:a){d<=1})*c', 'bb'), None)
+        self.assertEqual(regex.fullmatch(r'(?:(?:a){d<=1})*?b', 'bb'), None)
+        self.assertEqual(regex.fullmatch(r'(?:(?:a){d<=1})*b', 'bb'), None)
+        # An iteration that advanced through the text is still a change.
+        m = regex.fullmatch(r'(?:(?:a){d<=1})*b', 'aab')
+        self.assertEqual(m.span(), (0, 3))
         # A change to a referenced group is still a change.
+        m = regex.fullmatch(r'(?:(?(1)c|(?:a){d<=1}()))*b', 'cb')
+        self.assertEqual(m.span(), (0, 2))
         self.assertEqual(regex.fullmatch(r'((?:a){d<=1})+\1', 'b'), None)
         m = regex.fullmatch(r'((?:a){e<=1})*\1b', 'b')
         self.assertEqual((m.span(), m.span(1)), ((0, 1), (0, 0)))

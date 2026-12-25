@@ -9708,12 +9708,16 @@ Py_LOCAL_INLINE(bool) is_repeat_guarded(RE_State* state, size_t index,
  * If the repeat isn't itself within a fuzzy section, then the errors were in a
  * section within the body. Such a section starts with no errors each time, so
  * another iteration could do the same again.
+ *
+ * This isn't applied to BESTMATCH, where the search for a better match could
+ * then find the same match again and again.
  */
 Py_LOCAL_INLINE(bool) only_errors_changed(RE_State* state, RE_Node* node,
   RE_RepeatData* rp_data) {
-    return ~node->values[2] == 0 && !state->fuzzy_node && state->text_pos ==
-      rp_data->start && state->capture_change / RE_GROUP_CHANGE ==
-      rp_data->capture_change / RE_GROUP_CHANGE;
+    return !(state->pattern->flags & RE_FLAG_BESTMATCH) && ~node->values[2] ==
+      0 && !state->fuzzy_node && state->text_pos == rp_data->start &&
+      state->capture_change / RE_GROUP_CHANGE == rp_data->capture_change /
+      RE_GROUP_CHANGE;
 }
 
 /* Builds a Unicode string. */
