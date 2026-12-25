@@ -4773,6 +4773,45 @@ thing
             self.assertEqual([m.span() for m in regex.finditer(r'(?m)^\s*?$',
               'foo\n\n\nbar')], [(4, 4), (4, 5), (5, 5)])
 
+    def test_lazy_repeat_before_folded_string(self):
+        # The limit of a lazy repeat applied to the end of a following
+        # full-case-folded string instead of its start.
+        for pattern, text, span in [
+          (r'.??fi', 'tfi', (0, 3)),
+          (r'id.{0,3}?first', 'id: first', (0, 9)),
+          (r'<.{1,3}?ss', '<glass', (0, 6)),
+          (r'\w{0,2}?fi', 'ffi', (0, 3)),
+          (r'(?s)a.{0,2}?st', 'a\n\nst', (0, 5)),
+          # The string must still start within the limit of the repeat.
+          (r'id.{0,1}?first', 'id: first', None),
+          (r'a.??ss', 'abbss', None),
+          (r'a[^x]{0,2}?ss', 'axss', None),
+          # The matched text can be shorter than the folded string.
+          (r'a.??ss', 'ab\xDF', (0, 3)),
+          (r'a.??ss', 'abb\xDF', None),
+          (r'a.??ffi', 'ab\uFB03', (0, 3)),
+          (r'a.??ffi', 'abF\uFB01', (0, 4)),
+          # Backwards.
+          (r'(?r)fi.??', 'fit', (0, 3)),
+          (r'(?r)first.{0,3}?id', 'first: id', (0, 9)),
+          (r'(?r)first.{0,1}?id', 'first: id', None),
+          (r'(?r)ss.??a', '\xDFba', (0, 3)),
+          (r'(?r)ss.??a', '\xDFbba', None),
+          ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search('(?if)' + pattern, text)
+                self.assertEqual(m and m.span(), span)
+
+        # A slice still limits the string.
+        self.assertEqual(regex.search(r'(?if)a.??st', 'abst', endpos=3), None)
+        self.assertEqual(regex.search(r'(?rif)st.??a', 'stba', pos=1), None)
+
+        # The string can be truncated if it starts within the limit.
+        m = regex.fullmatch(r'(?if)a.{0,2}?first', 'abfir', partial=True)
+        self.assertEqual((m.span(), m.partial), ((0, 5), True))
+        self.assertEqual(regex.fullmatch(r'(?if)a.??first', 'abbfir',
+          partial=True), None)
+
     def test_line_ending(self):
       self.assertEqual(regex.findall(r'\R', '\r\n\n\x0B\f\r\x85\u2028\u2029'),
         ['\r\n', '\n', '\x0B', '\f', '\r', '\x85', '\u2028', '\u2029'])

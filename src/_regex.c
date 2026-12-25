@@ -16896,10 +16896,16 @@ backtrack:
                 }
                 case RE_OP_STRING_FLD:
                 {
-                    /* The tail is a string. We don't want to go off the end of
-                     * the slice.
+                    Py_ssize_t end;
+
+                    /* The tail is a string. It must start within the limit of
+                     * the repeat, but it can end after it. Each character of
+                     * the text folds to at least one character, so the matched
+                     * text can't be longer than the folded string. We don't
+                     * want to go off the end of the slice.
                      */
-                    limit = min_ssize_t(limit, state->slice_end);
+                    end = min_ssize_t(limit + (Py_ssize_t)test->value_count,
+                      state->slice_end);
 
                     for (;;) {
                         Py_ssize_t found;
@@ -16911,13 +16917,13 @@ backtrack:
                             return RE_ERROR_PARTIAL;
 
                         /* Look for the tail string. */
-                        found = string_search_fld(state, test, pos + 1, limit,
+                        found = string_search_fld(state, test, pos + 1, end,
                           &new_pos, &is_partial);
+                        if (found < 0 || found > limit)
+                            break;
+
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
-
-                        if (found < 0)
-                            break;
 
                         if (repeated->op == RE_OP_ANY_ALL)
                             /* Anything can precede the tail. */
@@ -16952,10 +16958,14 @@ backtrack:
                 }
                 case RE_OP_STRING_FLD_REV:
                 {
-                    /* The tail is a string. We don't want to go off the end of
-                     * the slice.
+                    Py_ssize_t end;
+
+                    /* The tail is a string. It must start within the limit of
+                     * the repeat, but it can end after it. We don't want to go
+                     * off the end of the slice.
                      */
-                    limit = max_ssize_t(limit, state->slice_start);
+                    end = max_ssize_t(limit - (Py_ssize_t)test->value_count,
+                      state->slice_start);
 
                     for (;;) {
                         Py_ssize_t found;
@@ -16967,12 +16977,12 @@ backtrack:
 
                         /* Look for the tail string. */
                         found = string_search_fld_rev(state, test, pos - 1,
-                          limit, &new_pos, &is_partial);
+                          end, &new_pos, &is_partial);
+                        if (found < limit)
+                            break;
+
                         if (is_partial)
                             return RE_ERROR_PARTIAL;
-
-                        if (found < 0)
-                            break;
 
                         if (repeated->op == RE_OP_ANY_ALL)
                             /* Anything can precede the tail. */
