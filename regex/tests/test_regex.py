@@ -4903,6 +4903,54 @@ thing
         self.assertEqual(regex.fullmatch(r'(?rif)first.??a', 'tbba',
           partial=True), None)
 
+    def test_partial_search_past_the_end(self):
+        # A search gave None if every position up to the end of the text had
+        # failed, although a match could start after more text.
+        for pattern, text, span in [
+          (r'(?<=a)', 'b', (1, 1)),
+          (r'(?<=a)', '', (0, 0)),
+          (r'(?<=a)b*', 'b', (1, 1)),
+          (r'(?<=a)b*$', 'b', (1, 1)),
+          (r'(?<=\d)(?:x|)', 'ab', (2, 2)),
+          (r'(?m)^[a-c]', '-', (1, 1)),
+          (r'(?mw)^[a-c]', '-', (1, 1)),
+          (r'\b[a-c]', 'x ', (2, 2)),
+          (r'\B[a-c]', 'x', (1, 1)),
+          (r'\m[a-c]', 'x ', (2, 2)),
+          # Backwards.
+          (r'(?r)(?=a)', 'b', (0, 0)),
+          (r'(?r)b*(?=a)', 'b', (0, 0)),
+          (r'(?rm)[a-c]$', '-', (0, 0)),
+          (r'(?r)\A[a-c]\b', ' x', (0, 0)),
+          # The start can't be matched later on.
+          (r'\Aa|\Ab', 'x', None),
+          (r'(?<=\Aa)b*', 'xb', None),
+          (r'(?<=\Ga)b*', 'xb', None),
+          (r'(?r)a\Z|(?=b)\Z', 'x', None),
+          (r'(?s)(?<!#.*)(?<=a)', '#', None),
+          # Nor can a group that isn't set yet.
+          (r'\1(a)', 'x', None),
+          (r'(?!)', 'x', None),
+          ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search(pattern, text, partial=True)
+                self.assertEqual(m and (m.span(), m.partial), span and (span,
+                  True))
+                self.assertEqual(regex.search(pattern, text), None)
+
+        # Only a search can start later on.
+        self.assertEqual(regex.match(r'(?<=a)', 'b', partial=True), None)
+        self.assertEqual(regex.fullmatch(r'(?<=a)b*', 'b', partial=True), None)
+        # The text before 'pos' isn't truncated.
+        self.assertEqual(regex.search(r'(?r)(?=a)', 'ab', pos=1, partial=True),
+          None)
+        # A complete match is still preferred.
+        m = regex.search(r'(?<=a)', 'ba', partial=True)
+        self.assertEqual((m.span(), m.partial), ((2, 2), False))
+        self.assertEqual([(m.span(), m.partial) for m in
+          regex.finditer(r'(?<=a)b', 'ab-', partial=True)], [((1, 2), False),
+          ((3, 3), True)])
+
     def test_line_ending(self):
       self.assertEqual(regex.findall(r'\R', '\r\n\n\x0B\f\r\x85\u2028\u2029'),
         ['\r\n', '\n', '\x0B', '\f', '\r', '\x85', '\u2028', '\u2029'])
