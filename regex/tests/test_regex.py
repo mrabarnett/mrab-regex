@@ -4860,6 +4860,28 @@ thing
             self.assertEqual([m.span() for m in regex.finditer(r'(?m)^\s*?$',
               'foo\n\n\nbar')], [(4, 4), (4, 5), (5, 5)])
 
+    def test_full_case_folding_after_expanding_character(self):
+        # A character that becomes longer when folded moved the later parts of
+        # the string that need full case-folding.
+        for pattern, text in [
+          ('Fu\xDFballstra\xDFe', 'FUSSBALLSTRASSE'),
+          ('Fu\xDFballstrasse', 'Fu\xDFballstra\xDFe'),
+          ('\xDFStra\xDFe', '\xDFSTRASSE'),
+          ('\xDFx\xDF', '\xDFxSS'),
+          ('\xDFx\xDF', 'SSx\u1E9E'),
+          ('\xDFxfi', 'ssx\uFB01'),
+          ('\uFB03xss', 'ffix\xDF'),
+          ('\xDF\xDFabc\xDFdef\xDF', 'SSSSABCSSDEFSS'),
+          ('\u0149xst', '\u02BCnx\uFB06'),
+          ]:
+            for flags in ('(?if)', '(?V1i)', '(?rif)'):
+                with self.subTest(pattern=pattern, text=text, flags=flags):
+                    m = regex.fullmatch(flags + pattern, text)
+                    self.assertEqual(m and m.span(), (0, len(text)))
+
+        self.assertEqual(regex.fullmatch('(?if)\xDFx\xDF', '\xDFxS'), None)
+        self.assertEqual(regex.fullmatch('(?if)\xDFxa', 'SSxSS'), None)
+
     def test_lazy_repeat_before_folded_string(self):
         # The limit of a lazy repeat applied to the end of a following
         # full-case-folded string instead of its start.
