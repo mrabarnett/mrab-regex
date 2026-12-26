@@ -17224,7 +17224,12 @@ backtrack:
                             break;
                         }
 
-                        if (pos == limit)
+                        /* Stop at the repeat's maximum. If the limit is instead
+                         * the end of the text, the next round finds whether
+                         * that makes it a partial match.
+                         */
+                        if ((size_t)abs_ssize_t(pos - state->text_pos) >=
+                          node->values[2])
                             break;
                     }
                     break;
@@ -17236,9 +17241,11 @@ backtrack:
                 count = (size_t)abs_ssize_t(pos - state->text_pos);
                 state->text_pos = pos;
 
-                if (count < max_count) {
+                if (count <= max_count && count < node->values[2]) {
                     /* The match is shorter than the maximum, so we might need
-                     * to backtrack the repeat again to consume more.
+                     * to backtrack the repeat again to consume more. This
+                     * includes a repeat which has reached the end of the text,
+                     * because that can be a partial match.
                      */
                     RE_RepeatOneStateData data_ro;
 
