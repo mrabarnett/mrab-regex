@@ -596,6 +596,7 @@ typedef struct PatternObject {
     Py_ssize_t req_flags;
     RE_Node* req_string; /* The required string. */
     bool is_fuzzy; /* Whether it's a fuzzy pattern. */
+    bool has_group_refs; /* Whether there's a reference to a capture group. */
     bool do_search_start; /* Whether to do an initial search. */
     #if defined(Py_GIL_DISABLED)
     PyMutex mutex;
@@ -12726,9 +12727,16 @@ advance:
             TRACE(("    min is %u, max is %u, count is %" PY_FORMAT_SIZE_T "u\n",
               node->values[1], node->values[2], rp_data->count))
 
-            /* Could the body or tail match? */
+            /* Could the body or tail match?
+             *
+             * If there's a reference to a group, a guard can't be relied on
+             * because the result could be different when the group has matched
+             * something else.
+             */
             try_body = changed && (rp_data->count < node->values[2] ||
-              ~node->values[2] == 0);
+              ~node->values[2] == 0) && (state->pattern->has_group_refs ||
+              !is_repeat_guarded(state, index, state->text_pos,
+              RE_STATUS_BODY));
             if (try_body) {
                 body_status = try_match(state, &node->next_1, state->text_pos,
                   &next_body_position);
@@ -13478,6 +13486,7 @@ advance:
             RE_RepeatData* rp_data;
             size_t count;
             bool is_partial;
+            bool match;
             TRACE(("%s %d\n", re_op_text[node->op], node->values[0]))
 
             /* Repeat indexes are 0-based. */
@@ -13497,7 +13506,28 @@ advance:
                 return RE_ERROR_PARTIAL;
             }
 
-            if (count < node->values[1]) {
+            /* Unmatch until it's not guarded. */
+            match = false;
+            for (;;) {
+                if (count < node->values[1])
+                    /* The number of repeats is below the minimum. */
+                    break;
+
+                if (state->pattern->has_group_refs || !is_repeat_guarded(state,
+                  index, state->text_pos + (Py_ssize_t)count * node->step,
+                  RE_STATUS_TAIL)) {
+                    /* It's not guarded at this position. */
+                    match = true;
+                    break;
+                }
+
+                if (count == 0)
+                    break;
+
+                --count;
+            }
+
+            if (!match) {
                 /* The repeat has failed to match at this position. */
                 if (!guard_repeat(state, index, state->text_pos,
                   RE_STATUS_BODY, true))
@@ -16442,19 +16472,27 @@ backtrack:
                     break;
                 }
                 default:
-                {
-                    RE_Position next_position;
+                    for (;;) {
+                        RE_Position next_position;
 
-                    pos -= step;
+                        pos -= step;
 
-                    status = try_match(state, &node->next_1, pos,
-                        &next_position);
-                    if (status < 0)
-                        return status;
+                        status = try_match(state, &node->next_1, pos,
+                          &next_position);
+                        if (status < 0)
+                            return status;
 
-                    match = true;
+                        if (state->pattern->has_group_refs || (status ==
+                          RE_ERROR_SUCCESS && !is_repeat_guarded(state, index,
+                          pos, RE_STATUS_TAIL))) {
+                            match = true;
+                            break;
+                        }
+
+                        if (pos == limit)
+                            break;
+                    }
                     break;
-                }
                 }
             }
 
@@ -24372,6 +24410,7 @@ Py_LOCAL_INLINE(bool) record_ref_group(PatternObject* pattern, size_t group) {
         return false;
 
     pattern->group_info[group - 1].referenced = true;
+    pattern->has_group_refs = true;
 
     return true;
 }
@@ -26443,6 +26482,7 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     self->node_list = NULL;
     self->group_info_capacity = 0;
     self->group_info = NULL;
+    self->has_group_refs = false;
     self->call_ref_info_capacity = 0;
     self->call_ref_info_count = 0;
     self->call_ref_info = NULL;
