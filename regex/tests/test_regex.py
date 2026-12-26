@@ -1,5 +1,6 @@
 from weakref import proxy
 import copy
+import mmap
 import pickle
 import regex
 import string
@@ -4643,6 +4644,20 @@ thing
         self.assertEqual(regex.match(r"a\s+?c", "ab", partial=True), None)
         self.assertEqual(regex.fullmatch(r"a\s*c", "ab", partial=True), None)
         self.assertEqual(regex.fullmatch(r"a\s*?c", "ab", partial=True), None)
+
+        # The fix for Git issue 675 let the repeat go past its limit.
+        self.assertEqual(regex.match(r"a.??c", "abbbbb", partial=True), None)
+        self.assertEqual(regex.match(r"a.??c", "abb", partial=True), None)
+        self.assertEqual(regex.match(r"a.??c", "ab", partial=True).span(), (0, 2))
+        self.assertEqual(regex.match(r"a.??c", "a", partial=True).span(), (0, 1))
+        self.assertEqual(regex.search(r"a.{0,3}?c", "abbbbc"), None)
+        self.assertEqual(regex.search(r"a.{0,3}?c", "abbbc").span(), (0, 5))
+
+        # It also read a character beyond the end of the text, which could
+        # crash if the buffer filled its last memory page.
+        with mmap.mmap(-1, mmap.PAGESIZE) as buffer:
+            buffer.write(b"a" + b"b" * (mmap.PAGESIZE - 1))
+            self.assertEqual(regex.search(br"a.*?c", buffer), None)
 
         # Git issue 676: With partial=True, `\b`, `\B` and `\m` at the end of the text are decided as if the text ended there
         self.assertEqual(regex.match(r"=\b\w", "=", partial=True).span(), (0, 1))

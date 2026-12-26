@@ -16714,12 +16714,24 @@ backtrack:
 
                         ++pos;
 
+                        /* There's no character to read at the end of the text.
+                         */
+                        if (pos >= state->text_end) {
+                            if (state->partial_side == RE_PARTIAL_RIGHT)
+                                return RE_ERROR_PARTIAL;
+
+                            break;
+                        }
+
                         if (same_char(char_at(state->text, pos), ch) == m &&
                           !is_repeat_guarded(state, index, pos,
                           RE_STATUS_TAIL)) {
                             match = true;
                             break;
                         }
+
+                        if (pos >= limit)
+                            break;
                     }
                     break;
                 }
