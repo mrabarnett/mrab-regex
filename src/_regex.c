@@ -8592,7 +8592,26 @@ again:
             return RE_ERROR_FAILURE;
         break;
     case RE_OP_ANY_ALL:
+        if (start_pos >= state->text_end) {
+            if (state->partial_side == RE_PARTIAL_RIGHT) {
+                new_position->text_pos = start_pos;
+                return RE_ERROR_PARTIAL;
+            }
+        }
+
+        if (start_pos >= state->slice_end)
+            return RE_ERROR_FAILURE;
+        break;
     case RE_OP_ANY_ALL_REV:
+        if (start_pos <= state->text_start) {
+            if (state->partial_side == RE_PARTIAL_LEFT) {
+                new_position->text_pos = start_pos;
+                return RE_ERROR_PARTIAL;
+            }
+        }
+
+        if (start_pos <= state->slice_start)
+            return RE_ERROR_FAILURE;
         break;
     case RE_OP_ANY_REV:
         start_pos = match_many_ANY_REV(state, test, start_pos,

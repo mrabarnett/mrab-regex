@@ -3095,6 +3095,28 @@ xyzabc
             self.assertEqual(regex.match(b'(a)', string).group(1, 1), (b'a',
               b'a'))
 
+    def test_partial_search_start(self):
+        # The partial match started where the normal match had last looked
+        # instead of at the earliest possible position.
+        for pattern, text, span in [
+          (r'(?s).\d(?:bcd){e<=1}', 'x', (0, 1)),
+          (r'(?s).\d(?:bcd){e<=1}', 'xy', (1, 2)),
+          (r'(?s).\d(?:bcd){e<=1}', 'x2', (0, 2)),
+          (r'(?s).\d(?:bcd){e<=1}', '', (0, 0)),
+          (r'(?se).\d(?:bcd){e<=1}', 'x', (0, 1)),
+          (r'(?sb).\d(?:bcd){e<=1}', 'x', (0, 1)),
+          (r'(?s)(?<=a).', 'b', (1, 1)),
+          (r'(?rs)(?:bcd){e<=1}\d.', 'x', (0, 1)),
+          (r'(?rs)(?:bcd){e<=1}\d.', 'yx', (0, 1)),
+          ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search(pattern, text, partial=True)
+                self.assertEqual((m.span(), m.partial), (span, True))
+
+        self.assertEqual([m.span() for m in
+          regex.finditer(r'(?s).\d(?:bcd){e<=1}', 'x2bcdx', partial=True)],
+          [(0, 5), (5, 6)])
+
     def test_partial(self):
         self.assertEqual(regex.match('ab', 'a', partial=True).partial, True)
         self.assertEqual(regex.match('ab', 'a', partial=True).span(), (0, 1))
