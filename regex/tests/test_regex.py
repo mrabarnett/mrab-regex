@@ -4654,6 +4654,21 @@ thing
         self.assertEqual(regex.fullmatch(r"a\Bb", "ab").span(), (0, 2))
         self.assertEqual(regex.fullmatch(r"=\m\w", "=a").span(), (0, 2))
 
+        # Git issue 686: With partial=True, a lazy repeat that reaches the end of the text before a lookbehind gives None
+        self.assertEqual(regex.match(r'".*?(?<!\\)"', '"ab\\',
+          partial=True).span(), (0, 4))
+        self.assertEqual(regex.search(r'".*?(?<!\\)"', '"ab\\',
+          partial=True).span(), (0, 4))
+        self.assertEqual(regex.match(r"\w*?(?<=a)x", "b", partial=True).span(),
+          (0, 1))
+        self.assertEqual(regex.match(r"(?r)x(?=a)\w*?", "b", partial=True).span(),
+          (0, 1))
+        self.assertEqual(regex.match(r"\w{0,2}?(?<=a)x", "b", partial=True).span(),
+          (0, 1))
+        self.assertEqual(regex.match(r"\w{0,2}?(?<=a)x", "bb", partial=True), None)
+        self.assertEqual(regex.match(r"\w*?(?<=a)x", "b "), None)
+        self.assertEqual(regex.match(r"\w*?(?<=a)x", "b ", partial=True), None)
+
     def test_fuzzy_ext(self):
         self.assertEqual(bool(regex.fullmatch(r'(?r)(?:a){e<=1:[a-z]}', 'e')),
           True)
