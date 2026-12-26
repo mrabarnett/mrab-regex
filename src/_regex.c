@@ -12785,6 +12785,7 @@ advance:
             RE_RepeatData* rp_data;
             bool changed;
             bool try_body;
+            bool partial_body;
             int body_status;
             RE_Position next_body_position;
             bool try_tail;
@@ -12829,6 +12830,8 @@ advance:
              * something else.
              */
             try_body = changed && (rp_data->count < node->values[2] ||
+              ~node->values[2] == 0);
+            partial_body = false;
               ~node->values[2] == 0) && (state->pattern->has_group_refs ||
               !is_repeat_guarded(state, index, state->text_pos,
               RE_STATUS_BODY));
@@ -12837,9 +12840,13 @@ advance:
                   &next_body_position);
                 if (body_status < 0) {
                     if (body_status == RE_ERROR_PARTIAL && rp_data->count >=
-                      node->values[1] && at_end(state))
+                      node->values[1] && at_end(state)) {
+                        /* Try the tail first. If it fails, it's a partial
+                         * match because the body could still continue.
+                         */
+                        partial_body = true;
                         body_status = RE_ERROR_FAILURE;
-                    else
+                    } else
                         return body_status;
                 }
 
@@ -12863,6 +12870,9 @@ advance:
                 tail_status = RE_ERROR_FAILURE;
 
             if (!try_body && !try_tail) {
+                if (partial_body)
+                    return RE_ERROR_PARTIAL;
+
                 /* Neither the body nor the tail could match. */
                 --rp_data->count;
                 goto backtrack;
@@ -12884,6 +12894,10 @@ advance:
                 return RE_ERROR_MEMORY;
 
             /* bstack: count start capture_change index BODY_END */
+
+            if (partial_body && !push_uint8(state, &state->bstack,
+              RE_OP_END_GREEDY_REPEAT))
+                return RE_ERROR_MEMORY;
 
             if (try_body) {
                 if (try_tail) {
@@ -15865,6 +15879,13 @@ backtrack:
             state->fuzzy_node = inner_node;
             break;
         }
+        case RE_OP_END_GREEDY_REPEAT: /* End of a greedy repeat. */
+            TRACE(("%s\n", re_op_text[op]))
+
+            /* The tail failed at the end of the text, but the body could still
+             * continue.
+             */
+            return RE_ERROR_PARTIAL;
         case RE_OP_END_GROUP: /* End of a capture group. */
         {
             bool capture;
