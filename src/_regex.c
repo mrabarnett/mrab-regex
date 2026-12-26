@@ -596,6 +596,7 @@ typedef struct PatternObject {
     Py_ssize_t req_flags;
     RE_Node* req_string; /* The required string. */
     bool is_fuzzy; /* Whether it's a fuzzy pattern. */
+    bool has_group_refs; /* Whether there's a reference to a capture group. */
     bool do_search_start; /* Whether to do an initial search. */
     #if defined(Py_GIL_DISABLED)
     PyMutex mutex;
@@ -8592,7 +8593,26 @@ again:
             return RE_ERROR_FAILURE;
         break;
     case RE_OP_ANY_ALL:
+        if (start_pos >= state->text_end) {
+            if (state->partial_side == RE_PARTIAL_RIGHT) {
+                new_position->text_pos = start_pos;
+                return RE_ERROR_PARTIAL;
+            }
+        }
+
+        if (start_pos >= state->slice_end)
+            return RE_ERROR_FAILURE;
+        break;
     case RE_OP_ANY_ALL_REV:
+        if (start_pos <= state->text_start) {
+            if (state->partial_side == RE_PARTIAL_LEFT) {
+                new_position->text_pos = start_pos;
+                return RE_ERROR_PARTIAL;
+            }
+        }
+
+        if (start_pos <= state->slice_start)
+            return RE_ERROR_FAILURE;
         break;
     case RE_OP_ANY_REV:
         start_pos = match_many_ANY_REV(state, test, start_pos,
@@ -11871,6 +11891,77 @@ Py_LOCAL_INLINE(bool) partial_string_match_ign(RE_State* state, RE_Node* node,
     return true;
 }
 
+/* Checks whether a search that has failed at every position up to the end of
+ * the text could still succeed if there was more text.
+ *
+ * A match that starts later on can succeed only if the pattern looks at what's
+ * before its start, i.e. it has a lookbehind or looks for a line or word
+ * boundary. It mustn't be anchored to a position that has been passed. If in
+ * doubt, the search has failed.
+ */
+Py_LOCAL_INLINE(bool) could_match_beyond_text(RE_State* state) {
+    bool looks_back;
+    size_t i;
+
+    if (state->partial_side == RE_PARTIAL_NONE || (state->reverse &&
+      state->slice_start > state->text_start))
+        return false;
+
+    looks_back = false;
+
+    for (i = 0; i < state->pattern->node_count; i++) {
+        RE_Node* node;
+
+        node = state->pattern->node_list[i];
+
+        switch (node->op) {
+        case RE_OP_BOUNDARY:
+        case RE_OP_DEFAULT_BOUNDARY:
+        case RE_OP_DEFAULT_END_OF_WORD:
+        case RE_OP_DEFAULT_START_OF_WORD:
+        case RE_OP_END_OF_LINE:
+        case RE_OP_END_OF_LINE_U:
+        case RE_OP_END_OF_WORD:
+        case RE_OP_GRAPHEME_BOUNDARY:
+        case RE_OP_START_OF_LINE:
+        case RE_OP_START_OF_LINE_U:
+        case RE_OP_START_OF_WORD:
+            looks_back = true;
+            break;
+        case RE_OP_END_OF_STRING:
+        case RE_OP_END_OF_STRING_LINE:
+        case RE_OP_END_OF_STRING_LINE_U:
+            if (state->reverse)
+                return false;
+            break;
+        case RE_OP_START_OF_STRING:
+            if (!state->reverse)
+                return false;
+            break;
+        case RE_OP_FAILURE:
+        case RE_OP_SEARCH_ANCHOR:
+            return false;
+        case RE_OP_GREEDY_REPEAT:
+        case RE_OP_GREEDY_REPEAT_ONE:
+        case RE_OP_LAZY_REPEAT:
+        case RE_OP_LAZY_REPEAT_ONE:
+            /* An unlimited lookbehind such as '(?<!a.*)' might never succeed
+             * again.
+             */
+            if ((node->step > 0) == state->reverse && ~node->values[2] == 0)
+                return false;
+            break;
+        default:
+            /* A lookbehind matches in the opposite direction. */
+            if (state->reverse ? node->step > 0 : node->step < 0)
+                looks_back = true;
+            break;
+        }
+    }
+
+    return looks_back;
+}
+
 /* Performs a depth-first match or search from the context. */
 Py_LOCAL_INLINE(int) basic_match(RE_State* state, bool search) {
     RE_EncodingTable* encoding;
@@ -11989,6 +12080,11 @@ next_match_1:
             if (status == RE_ERROR_PARTIAL) {
                 state->match_pos = new_position.text_pos;
                 return status;
+            } else if (status == RE_ERROR_FAILURE &&
+              could_match_beyond_text(state)) {
+                state->match_pos = state->reverse ? state->slice_start :
+                  state->slice_end;
+                return RE_ERROR_PARTIAL;
             } else if (status != RE_ERROR_SUCCESS)
                 return status;
 
@@ -12727,10 +12823,18 @@ advance:
             TRACE(("    min is %u, max is %u, count is %" PY_FORMAT_SIZE_T "u\n",
               node->values[1], node->values[2], rp_data->count))
 
-            /* Could the body or tail match? */
+            /* Could the body or tail match?
+             *
+             * If there's a reference to a group, a guard can't be relied on
+             * because the result could be different when the group has matched
+             * something else.
+             */
             try_body = changed && (rp_data->count < node->values[2] ||
               ~node->values[2] == 0);
             partial_body = false;
+              ~node->values[2] == 0) && (state->pattern->has_group_refs ||
+              !is_repeat_guarded(state, index, state->text_pos,
+              RE_STATUS_BODY));
             if (try_body) {
                 body_status = try_match(state, &node->next_1, state->text_pos,
                   &next_body_position);
@@ -13491,6 +13595,7 @@ advance:
             RE_RepeatData* rp_data;
             size_t count;
             bool is_partial;
+            bool match;
             TRACE(("%s %d\n", re_op_text[node->op], node->values[0]))
 
             /* Repeat indexes are 0-based. */
@@ -13510,7 +13615,28 @@ advance:
                 return RE_ERROR_PARTIAL;
             }
 
-            if (count < node->values[1]) {
+            /* Unmatch until it's not guarded. */
+            match = false;
+            for (;;) {
+                if (count < node->values[1])
+                    /* The number of repeats is below the minimum. */
+                    break;
+
+                if (state->pattern->has_group_refs || !is_repeat_guarded(state,
+                  index, state->text_pos + (Py_ssize_t)count * node->step,
+                  RE_STATUS_TAIL)) {
+                    /* It's not guarded at this position. */
+                    match = true;
+                    break;
+                }
+
+                if (count == 0)
+                    break;
+
+                --count;
+            }
+
+            if (!match) {
                 /* The repeat has failed to match at this position. */
                 if (!guard_repeat(state, index, state->text_pos,
                   RE_STATUS_BODY, true))
@@ -15339,6 +15465,11 @@ advance:
                 goto backtrack;
             }
 
+            /* The total might've been left by a fuzzy section that we've since
+             * backtracked out of.
+             */
+            state->total_errors = total_errors(state->fuzzy_counts);
+
             return RE_ERROR_SUCCESS;
         default: /* Illegal opcode! */
             TRACE(("UNKNOWN OP %d\n", node->op))
@@ -15856,13 +15987,10 @@ backtrack:
             /* Can we advance? */
             state->text_pos = state->match_pos;
 
-            if (state->reverse) {
-                if (state->text_pos <= state->slice_start)
-                    return RE_ERROR_FAILURE;
-            } else {
-                if (state->text_pos >= state->slice_end)
-                    return RE_ERROR_FAILURE;
-            }
+            if (state->reverse ? state->text_pos <= state->slice_start :
+              state->text_pos >= state->slice_end)
+                return could_match_beyond_text(state) ? RE_ERROR_PARTIAL :
+                  RE_ERROR_FAILURE;
 
             /* Skip over any repeated leading characters. */
             switch (start_node->op) {
@@ -16227,6 +16355,23 @@ backtrack:
 
                     --pos;
 
+                    /* Is it a partial match? Every character folds to at least
+                     * one, so a truncated string starts less than
+                     * folded_length before the end of the slice.
+                     */
+                    if (state->partial_side == RE_PARTIAL_RIGHT) {
+                        Py_ssize_t p;
+
+                        for (p = pos; p >= limit && p > state->slice_end -
+                          folded_length; p--) {
+                            RE_Position next_position;
+
+                            if (try_match_STRING_FLD(state, &node->next_1,
+                              test, p, &next_position) == RE_ERROR_PARTIAL)
+                                return RE_ERROR_PARTIAL;
+                        }
+                    }
+
                     for (;;) {
                         Py_ssize_t found;
                         Py_ssize_t new_pos;
@@ -16457,19 +16602,27 @@ backtrack:
                     break;
                 }
                 default:
-                {
-                    RE_Position next_position;
+                    for (;;) {
+                        RE_Position next_position;
 
-                    pos -= step;
+                        pos -= step;
 
-                    status = try_match(state, &node->next_1, pos,
-                        &next_position);
-                    if (status < 0)
-                        return status;
+                        status = try_match(state, &node->next_1, pos,
+                          &next_position);
+                        if (status < 0)
+                            return status;
 
-                    match = true;
+                        if (state->pattern->has_group_refs || (status ==
+                          RE_ERROR_SUCCESS && !is_repeat_guarded(state, index,
+                          pos, RE_STATUS_TAIL))) {
+                            match = true;
+                            break;
+                        }
+
+                        if (pos == limit)
+                            break;
+                    }
                     break;
-                }
                 }
             }
 
@@ -18313,6 +18466,8 @@ Py_LOCAL_INLINE(int) do_match_2(RE_State* state, bool search) {
  */
 Py_LOCAL_INLINE(int) do_match(RE_State* state, bool search) {
     PatternObject* pattern;
+    Py_ssize_t slice_start;
+    Py_ssize_t slice_end;
     int status;
     TRACE(("<<do_match>>\n"))
 
@@ -18326,6 +18481,12 @@ Py_LOCAL_INLINE(int) do_match(RE_State* state, bool search) {
         if (state->text_pos > state->slice_end)
             return false;
     }
+
+    /* Save the slice boundaries because (*SKIP) or a partial match may change
+     * them.
+     */
+    slice_start = state->slice_start;
+    slice_end = state->slice_end;
 
     /* Release the GIL. */
     release_GIL(state);
@@ -18350,23 +18511,18 @@ Py_LOCAL_INLINE(int) do_match(RE_State* state, bool search) {
         state->partial_side = partial_side;
 
         if (status == RE_ERROR_FAILURE) {
-            Py_ssize_t slice_start;
-            Py_ssize_t slice_end;
-
             /* Fall back to the partial match as originally requested. */
             state->text_pos = text_pos;
-
-            /* Save the current slice boundaries because a partial match may change them. */
-            slice_start = state->slice_start;
-            slice_end = state->slice_end;
-
-            status = do_match_2(state, search);
-
-            /* Restore the original slice boundaries. */
             state->slice_start = slice_start;
             state->slice_end = slice_end;
+
+            status = do_match_2(state, search);
         }
     }
+
+    /* Restore the original slice boundaries. */
+    state->slice_start = slice_start;
+    state->slice_end = slice_end;
 
     if (status == RE_ERROR_SUCCESS || status == RE_ERROR_PARTIAL) {
         Py_ssize_t max_end_index;
@@ -24387,6 +24543,7 @@ Py_LOCAL_INLINE(bool) record_ref_group(PatternObject* pattern, size_t group) {
         return false;
 
     pattern->group_info[group - 1].referenced = true;
+    pattern->has_group_refs = true;
 
     return true;
 }
@@ -26458,6 +26615,7 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     self->node_list = NULL;
     self->group_info_capacity = 0;
     self->group_info = NULL;
+    self->has_group_refs = false;
     self->call_ref_info_capacity = 0;
     self->call_ref_info_count = 0;
     self->call_ref_info = NULL;

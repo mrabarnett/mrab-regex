@@ -3095,6 +3095,28 @@ xyzabc
             self.assertEqual(regex.match(b'(a)', string).group(1, 1), (b'a',
               b'a'))
 
+    def test_partial_search_start(self):
+        # The partial match started where the normal match had last looked
+        # instead of at the earliest possible position.
+        for pattern, text, span in [
+          (r'(?s).\d(?:bcd){e<=1}', 'x', (0, 1)),
+          (r'(?s).\d(?:bcd){e<=1}', 'xy', (1, 2)),
+          (r'(?s).\d(?:bcd){e<=1}', 'x2', (0, 2)),
+          (r'(?s).\d(?:bcd){e<=1}', '', (0, 0)),
+          (r'(?se).\d(?:bcd){e<=1}', 'x', (0, 1)),
+          (r'(?sb).\d(?:bcd){e<=1}', 'x', (0, 1)),
+          (r'(?s)(?<=a).', 'b', (1, 1)),
+          (r'(?rs)(?:bcd){e<=1}\d.', 'x', (0, 1)),
+          (r'(?rs)(?:bcd){e<=1}\d.', 'yx', (0, 1)),
+          ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search(pattern, text, partial=True)
+                self.assertEqual((m.span(), m.partial), (span, True))
+
+        self.assertEqual([m.span() for m in
+          regex.finditer(r'(?s).\d(?:bcd){e<=1}', 'x2bcdx', partial=True)],
+          [(0, 5), (5, 6)])
+
     def test_partial(self):
         self.assertEqual(regex.match('ab', 'a', partial=True).partial, True)
         self.assertEqual(regex.match('ab', 'a', partial=True).span(), (0, 1))
@@ -4860,6 +4882,49 @@ thing
             self.assertEqual([m.span() for m in regex.finditer(r'(?m)^\s*?$',
               'foo\n\n\nbar')], [(4, 4), (4, 5), (5, 5)])
 
+    def test_bestmatch_repeated_deletion(self):
+        # The number of errors that was left by a failed attempt was taken as
+        # that of the match, so the search for a better match never ended.
+        for pattern, text, span, counts in [
+          (r'(?:(?:a){d<=1}){1,2}', '', (0, 0), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'c', (0, 1), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'bc', (1, 2), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}?c', 'c', (0, 1), (0, 0, 1)),
+          (r'(?r)c(?:(?:a){d<=1}){1,2}', 'c', (0, 1), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){2,4}c', 'c', (0, 1), (0, 0, 2)),
+          # A match without errors is still preferred.
+          (r'(?:(?:a){d<=1}){1,2}c', 'ac', (0, 2), (0, 0, 0)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'cac', (1, 3), (0, 0, 0)),
+          ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search('(?b)' + pattern, text, timeout=10)
+                self.assertEqual((m.span(), m.fuzzy_counts), (span, counts))
+
+        # ENHANCEMATCH stopped too early for the same reason.
+        self.assertEqual(regex.fullmatch(r'(?e)(?:(?:b){d<=1}){2,3}c',
+          'c').fuzzy_counts, (0, 0, 2))
+    def test_full_case_folding_after_expanding_character(self):
+        # A character that becomes longer when folded moved the later parts of
+        # the string that need full case-folding.
+        for pattern, text in [
+          ('Fu\xDFballstra\xDFe', 'FUSSBALLSTRASSE'),
+          ('Fu\xDFballstrasse', 'Fu\xDFballstra\xDFe'),
+          ('\xDFStra\xDFe', '\xDFSTRASSE'),
+          ('\xDFx\xDF', '\xDFxSS'),
+          ('\xDFx\xDF', 'SSx\u1E9E'),
+          ('\xDFxfi', 'ssx\uFB01'),
+          ('\uFB03xss', 'ffix\xDF'),
+          ('\xDF\xDFabc\xDFdef\xDF', 'SSSSABCSSDEFSS'),
+          ('\u0149xst', '\u02BCnx\uFB06'),
+          ]:
+            for flags in ('(?if)', '(?V1i)', '(?rif)'):
+                with self.subTest(pattern=pattern, text=text, flags=flags):
+                    m = regex.fullmatch(flags + pattern, text)
+                    self.assertEqual(m and m.span(), (0, len(text)))
+
+        self.assertEqual(regex.fullmatch('(?if)\xDFx\xDF', '\xDFxS'), None)
+        self.assertEqual(regex.fullmatch('(?if)\xDFxa', 'SSxSS'), None)
+
     def test_lazy_repeat_before_folded_string(self):
         # The limit of a lazy repeat applied to the end of a following
         # full-case-folded string instead of its start.
@@ -4902,6 +4967,70 @@ thing
           partial=True), None)
         self.assertEqual(regex.fullmatch(r'(?rif)first.??a', 'tbba',
           partial=True), None)
+
+    def test_partial_search_past_the_end(self):
+        # A search gave None if every position up to the end of the text had
+        # failed, although a match could start after more text.
+        for pattern, text, span in [
+          (r'(?<=a)', 'b', (1, 1)),
+          (r'(?<=a)', '', (0, 0)),
+          (r'(?<=a)b*', 'b', (1, 1)),
+          (r'(?<=a)b*$', 'b', (1, 1)),
+          (r'(?<=\d)(?:x|)', 'ab', (2, 2)),
+          (r'(?m)^[a-c]', '-', (1, 1)),
+          (r'(?mw)^[a-c]', '-', (1, 1)),
+          (r'\b[a-c]', 'x ', (2, 2)),
+          (r'\B[a-c]', 'x', (1, 1)),
+          (r'\m[a-c]', 'x ', (2, 2)),
+          # Backwards.
+          (r'(?r)(?=a)', 'b', (0, 0)),
+          (r'(?r)b*(?=a)', 'b', (0, 0)),
+          (r'(?rm)[a-c]$', '-', (0, 0)),
+          (r'(?r)\A[a-c]\b', ' x', (0, 0)),
+          # The start can't be matched later on.
+          (r'\Aa|\Ab', 'x', None),
+          (r'(?<=\Aa)b*', 'xb', None),
+          (r'(?<=\Ga)b*', 'xb', None),
+          (r'(?r)a\Z|(?=b)\Z', 'x', None),
+          (r'(?s)(?<!#.*)(?<=a)', '#', None),
+          # Nor can a group that isn't set yet.
+          (r'\1(a)', 'x', None),
+          (r'(?!)', 'x', None),
+          ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search(pattern, text, partial=True)
+                self.assertEqual(m and (m.span(), m.partial), span and (span,
+                  True))
+                self.assertEqual(regex.search(pattern, text), None)
+
+        # Only a search can start later on.
+        self.assertEqual(regex.match(r'(?<=a)', 'b', partial=True), None)
+        self.assertEqual(regex.fullmatch(r'(?<=a)b*', 'b', partial=True), None)
+        # The text before 'pos' isn't truncated.
+        self.assertEqual(regex.search(r'(?r)(?=a)', 'ab', pos=1, partial=True),
+          None)
+        # A complete match is still preferred.
+        m = regex.search(r'(?<=a)', 'ba', partial=True)
+        self.assertEqual((m.span(), m.partial), ((2, 2), False))
+        self.assertEqual([(m.span(), m.partial) for m in
+          regex.finditer(r'(?<=a)b', 'ab-', partial=True)], [((1, 2), False),
+          ((3, 3), True)])
+    def test_nested_repeat_without_group_reference(self):
+        # A failed match took exponential time because the repeats weren't
+        # guarded, although there's no reference to a group.
+        for pattern, text in [
+          (r'(?:a+)+b', 'a' * 50),
+          (r'^(\w+\s?)*$', 'a' * 50 + '!'),
+          (r'(?r)b(?:a+)+', 'a' * 50),
+          ]:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(regex.search(pattern, text, timeout=10), None)
+
+        # The guards mustn't be used if there's a reference to a group.
+        self.assertEqual(regex.fullmatch(r'(a+)*(?(1)b|c)', 'aab').span(), (0,
+          3))
+        self.assertEqual(regex.fullmatch(r'(?P<x>\w+)*=(?P=x)', 'key=y').span(),
+          (0, 5))
 
     def test_line_ending(self):
       self.assertEqual(regex.findall(r'\R', '\r\n\n\x0B\f\r\x85\u2028\u2029'),
@@ -5048,6 +5177,48 @@ thing
           (r"(?:\w-)*(?<=b-)x", "a-", "a-b-x"),
           (r"(?:\w-)+(?<=b-)x", "a-a-", "a-a-b-x"),
           (r"(?:(\w)+(?<=a)|b)-", "bb", "bba-"),
+    def test_skip_restores_slice(self):
+        # (*SKIP) in the normal match mustn't affect the partial match.
+        for pattern, text, span in [
+          (r"a(*SKIP)b", "xa", (1, 2)),
+          (r"a(*SKIP)bc", "xab", (1, 3)),
+          (r"(?r)b(*SKIP)a", "ax", (0, 1)),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search(pattern, text, partial=True)
+                self.assertIsNotNone(m)
+                self.assertEqual((m.span(), m.partial), (span, True))
+                self.assertEqual((m.pos, m.endpos), (0, len(text)))
+
+        m = regex.search(r"(?r)b(*SKIP)a", "cbx", partial=True)
+        self.assertEqual((m.span(), m.partial), ((0, 0), True))
+
+        # Nor must it affect the match object.
+        for pattern, text in [(r"a(*SKIP)b|c", "ac"), (r"(?r)b(*SKIP)a|c", "cb")]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search(pattern, text)
+                self.assertEqual((m.group(), m.pos, m.endpos), ("c", 0, 2))
+        m = regex.search(r"a(*SKIP)b|c", "xacx", pos=1, endpos=3)
+        self.assertEqual((m.group(), m.pos, m.endpos), ("c", 1, 3))
+        self.assertEqual([(m.span(), m.pos, m.endpos) for m in
+          regex.finditer(r"a(*SKIP)b", "abxab")], [((0, 2), 0, 5), ((3, 5), 0, 5)])
+
+        # Nor the next overlapped match.
+        self.assertEqual(regex.findall(r"ab(*SKIP)a", "ababa", overlapped=True),
+          ["aba", "aba"])
+        self.assertEqual(regex.findall(r"(?r)a(*SKIP)ba", "ababa",
+          overlapped=True), ["aba", "aba"])
+    def test_partial_greedy_repeat_before_folded_string(self):
+        for pattern, text, whole in [
+          (r"(?if).{0,3}fist", "abfi", "abfist"),
+          (r"(?V1i).{0,3}fist", "abFI", "abFIST"),
+          (r"(?if).{0,3}fist", "abf", "abfist"),
+          (r"(?if)[0-9a-f]*fist", "12fi", "12fist"),
+          (r"(?if)x.{0,3}fist", "xabfi", "xabfist"),
+          (r"(?if).{0,3}(fist)a", "abfis", "abfista"),
+          (r"(?if).{0,4}fist", "ab\uFB01", "ab\uFB01st"),
+          (r"(?if).{0,4}assa", "aba\xDF", "aba\xDFa"),
+          (r"(?if).{0,4}\uFB03x", "ab\uFB00", "ab\uFB00ix"),
         ]:
             with self.subTest(pattern=pattern, text=text):
                 self.assertTrue(regex.fullmatch(pattern, whole))
@@ -5074,6 +5245,17 @@ thing
         self.assertIsNone(regex.match(r"(\w){1,2}(?<=a)x", "bb", partial=True))
         self.assertIsNone(regex.match(r"(\w)+(?<=a)x", "bb ", partial=True))
         self.assertIsNone(regex.match(r"(\w)+(?<=a)x", "bb"))
+                self.assertIsNone(regex.fullmatch(pattern, text))
+
+        # The string can't start within the limits of the repeat.
+        for pattern, text in [
+          (r"(?if).{0,3}fist", "abcdfi"),
+          (r"(?if)[ab]{3,5}fist", "abfi"),
+          (r"(?if).{0,3}fist", "abfa"),
+          (r"(?if).{0,3}fist", "abfi "),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                self.assertIsNone(regex.fullmatch(pattern, text, partial=True))
 
 def test_main():
     unittest.main(verbosity=2)
