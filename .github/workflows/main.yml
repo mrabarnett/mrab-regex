@@ -11,6 +11,8 @@ env:
   PYTHON_VER: '3.11'  # Python to run test/cibuildwheel
   CIBW_BUILD: cp311-* cp312-* cp313-* cp314-* cp314t-* cp315-* cp315t-*
   CIBW_TEST_COMMAND: python -m unittest regex.tests.test_regex
+  # Profile-guided optimisation on Linux and macOS, see setup.py.
+  CIBW_ENVIRONMENT: REGEX_PGO=1
 
 jobs:
   # Build source distribution
@@ -147,7 +149,9 @@ jobs:
   build_arch_wheels:
     name: Build ${{ matrix.arch }} Linux wheels
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    # case(condition, value if true, value if false)
+    # aarch64 has a native runner, the others are emulated.
+    runs-on: ${{ case(matrix.arch == 'aarch64', 'ubuntu-24.04-arm', 'ubuntu-latest') }}
 
     strategy:
       matrix:
@@ -155,6 +159,8 @@ jobs:
 
     env:
       CIBW_ARCHS_LINUX: ${{ matrix.arch }}
+      # Emulated builds are slow already, and PGO would make them up to twice as long.
+      CIBW_ENVIRONMENT: ${{ case(matrix.arch == 'aarch64', 'REGEX_PGO=1', '') }}
 
     steps:
       - uses: actions/checkout@v3

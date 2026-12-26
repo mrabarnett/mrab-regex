@@ -15,3 +15,4 @@ include src/_regex.h
 include src/_regex_unicode.c
 include src/_regex_unicode.h
 include tools/build_regex_unicode.py
+include tools/pgo_training.py
