@@ -1,3 +1,7 @@
+Version 2026.12.28:
+
+    PR 708: Put back the fix for the failed upload to PyPI
+
 Version 2026.12.27:
 
     Git issue 691: 2026.12.26: a failed match with nested repeats takes exponential time since the fix for #683
