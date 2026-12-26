@@ -1,3 +1,27 @@
+Version 2026.12.26:
+
+    PR 674: Build the Linux and macOS wheels with profile-guided optimisation
+
+    Git issue 681: 2026.12.25: a lazy repeat before a single character can crash Python and can be much slower
+
+    PR 682: Stop a lazy repeat before a character at its limit and at the end of the text
+
+    Git issue 683: A repeated group followed by a backreference to it misses matches that `re` finds
+
+    Git issue 684: Bounded lazy repeat before a full-case-folded string misses a match
+
+    Git issue 685: MemoryError for a repeat whose body can match nothing through a fuzzy deletion
+
+    Git issue 686: With partial=True, a lazy repeat that reaches the end of the text before a lookbehind gives None
+
+    PR 687: Fix bounded lazy repeat before a full-case-folded string
+
+    PR 688: Fix runaway repeat of a body that's empty because of a fuzzy error
+
+    PR 689: Return the right group from findall when there's one visible group
+
+    PR 690: Git issue 686: Partial match for a lazy repeat which reaches the end of the text before a lookbehind
+
 Version 2026.12.25:
 
     Git issue 675: Partial match reported for a lazy repeat when no continuation can match

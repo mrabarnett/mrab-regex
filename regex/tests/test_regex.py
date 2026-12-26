@@ -4718,6 +4718,14 @@ thing
         self.assertEqual(regex.fullmatch(r"a\Bb", "ab").span(), (0, 2))
         self.assertEqual(regex.fullmatch(r"=\m\w", "=a").span(), (0, 2))
 
+        # Git issue 683: A repeated group followed by a backreference to it misses matches that re finds
+        self.assertEqual(regex.fullmatch(r"(\w+)*=\1", "key=y").group(1), 'y')
+        self.assertEqual(regex.fullmatch(r"(\w+)+=\1", "foobar=bar").group(1), 'bar')
+        self.assertEqual(regex.fullmatch(r"(a+)*\1", "aaa").group(1), 'a')
+        self.assertEqual(regex.fullmatch(r"(?:(\w+),?)*;\1", "a,bc;c").group(1), 'c')
+        self.assertEqual(regex.fullmatch(r"(a{1,2})\1{0,2}", "aaa").group(1), 'a')
+        self.assertEqual(regex.fullmatch(r"(a{1,2})\1{1,2}", "aaa").group(1), 'a')
+
         # Git issue 686: With partial=True, a lazy repeat that reaches the end of the text before a lookbehind gives None
         self.assertEqual(regex.match(r'".*?(?<!\\)"', '"ab\\',
           partial=True).span(), (0, 4))

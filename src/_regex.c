@@ -12728,8 +12728,7 @@ advance:
 
             /* Could the body or tail match? */
             try_body = changed && (rp_data->count < node->values[2] ||
-              ~node->values[2] == 0) && !is_repeat_guarded(state, index,
-              state->text_pos, RE_STATUS_BODY);
+              ~node->values[2] == 0);
             if (try_body) {
                 body_status = try_match(state, &node->next_1, state->text_pos,
                   &next_body_position);
@@ -13479,7 +13478,6 @@ advance:
             RE_RepeatData* rp_data;
             size_t count;
             bool is_partial;
-            bool match;
             TRACE(("%s %d\n", re_op_text[node->op], node->values[0]))
 
             /* Repeat indexes are 0-based. */
@@ -13499,27 +13497,7 @@ advance:
                 return RE_ERROR_PARTIAL;
             }
 
-            /* Unmatch until it's not guarded. */
-            match = false;
-            for (;;) {
-                if (count < node->values[1])
-                    /* The number of repeats is below the minimum. */
-                    break;
-
-                if (!is_repeat_guarded(state, index, state->text_pos +
-                  (Py_ssize_t)count * node->step, RE_STATUS_TAIL)) {
-                    /* It's not guarded at this position. */
-                    match = true;
-                    break;
-                }
-
-                if (count == 0)
-                    break;
-
-                --count;
-            }
-
-            if (!match) {
+            if (count < node->values[1]) {
                 /* The repeat has failed to match at this position. */
                 if (!guard_repeat(state, index, state->text_pos,
                   RE_STATUS_BODY, true))
@@ -16459,27 +16437,19 @@ backtrack:
                     break;
                 }
                 default:
-                    for (;;) {
-                        RE_Position next_position;
+                {
+                    RE_Position next_position;
 
-                        pos -= step;
+                    pos -= step;
 
-                        status = try_match(state, &node->next_1, pos,
-                          &next_position);
-                        if (status < 0)
-                            return status;
+                    status = try_match(state, &node->next_1, pos,
+                        &next_position);
+                    if (status < 0)
+                        return status;
 
-                        if (status == RE_ERROR_SUCCESS &&
-                          !is_repeat_guarded(state, index, pos,
-                          RE_STATUS_TAIL)) {
-                            match = true;
-                            break;
-                        }
-
-                        if (pos == limit)
-                            break;
-                    }
+                    match = true;
                     break;
+                }
                 }
             }
 
