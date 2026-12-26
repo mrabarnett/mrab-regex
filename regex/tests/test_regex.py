@@ -4860,6 +4860,49 @@ thing
             self.assertEqual([m.span() for m in regex.finditer(r'(?m)^\s*?$',
               'foo\n\n\nbar')], [(4, 4), (4, 5), (5, 5)])
 
+    def test_bestmatch_repeated_deletion(self):
+        # The number of errors that was left by a failed attempt was taken as
+        # that of the match, so the search for a better match never ended.
+        for pattern, text, span, counts in [
+          (r'(?:(?:a){d<=1}){1,2}', '', (0, 0), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'c', (0, 1), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'bc', (1, 2), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}?c', 'c', (0, 1), (0, 0, 1)),
+          (r'(?r)c(?:(?:a){d<=1}){1,2}', 'c', (0, 1), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){2,4}c', 'c', (0, 1), (0, 0, 2)),
+          # A match without errors is still preferred.
+          (r'(?:(?:a){d<=1}){1,2}c', 'ac', (0, 2), (0, 0, 0)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'cac', (1, 3), (0, 0, 0)),
+          ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search('(?b)' + pattern, text, timeout=10)
+                self.assertEqual((m.span(), m.fuzzy_counts), (span, counts))
+
+        # ENHANCEMATCH stopped too early for the same reason.
+        self.assertEqual(regex.fullmatch(r'(?e)(?:(?:b){d<=1}){2,3}c',
+          'c').fuzzy_counts, (0, 0, 2))
+    def test_full_case_folding_after_expanding_character(self):
+        # A character that becomes longer when folded moved the later parts of
+        # the string that need full case-folding.
+        for pattern, text in [
+          ('Fu\xDFballstra\xDFe', 'FUSSBALLSTRASSE'),
+          ('Fu\xDFballstrasse', 'Fu\xDFballstra\xDFe'),
+          ('\xDFStra\xDFe', '\xDFSTRASSE'),
+          ('\xDFx\xDF', '\xDFxSS'),
+          ('\xDFx\xDF', 'SSx\u1E9E'),
+          ('\xDFxfi', 'ssx\uFB01'),
+          ('\uFB03xss', 'ffix\xDF'),
+          ('\xDF\xDFabc\xDFdef\xDF', 'SSSSABCSSDEFSS'),
+          ('\u0149xst', '\u02BCnx\uFB06'),
+          ]:
+            for flags in ('(?if)', '(?V1i)', '(?rif)'):
+                with self.subTest(pattern=pattern, text=text, flags=flags):
+                    m = regex.fullmatch(flags + pattern, text)
+                    self.assertEqual(m and m.span(), (0, len(text)))
+
+        self.assertEqual(regex.fullmatch('(?if)\xDFx\xDF', '\xDFxS'), None)
+        self.assertEqual(regex.fullmatch('(?if)\xDFxa', 'SSxSS'), None)
+
     def test_lazy_repeat_before_folded_string(self):
         # The limit of a lazy repeat applied to the end of a following
         # full-case-folded string instead of its start.
@@ -4950,6 +4993,22 @@ thing
         self.assertEqual([(m.span(), m.partial) for m in
           regex.finditer(r'(?<=a)b', 'ab-', partial=True)], [((1, 2), False),
           ((3, 3), True)])
+    def test_nested_repeat_without_group_reference(self):
+        # A failed match took exponential time because the repeats weren't
+        # guarded, although there's no reference to a group.
+        for pattern, text in [
+          (r'(?:a+)+b', 'a' * 50),
+          (r'^(\w+\s?)*$', 'a' * 50 + '!'),
+          (r'(?r)b(?:a+)+', 'a' * 50),
+          ]:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(regex.search(pattern, text, timeout=10), None)
+
+        # The guards mustn't be used if there's a reference to a group.
+        self.assertEqual(regex.fullmatch(r'(a+)*(?(1)b|c)', 'aab').span(), (0,
+          3))
+        self.assertEqual(regex.fullmatch(r'(?P<x>\w+)*=(?P=x)', 'key=y').span(),
+          (0, 5))
 
     def test_line_ending(self):
       self.assertEqual(regex.findall(r'\R', '\r\n\n\x0B\f\r\x85\u2028\u2029'),

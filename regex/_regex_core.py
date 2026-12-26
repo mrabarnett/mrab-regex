@@ -3680,15 +3680,21 @@ class Sequence(RegexBase):
         # and chunks that can use simple case-folding, which is faster.
         expanded = [_regex.fold_case(FULL_CASE_FOLDING, c) for c in
           _regex.get_expand_on_folding()]
-        string = _regex.fold_case(FULL_CASE_FOLDING, ''.join(chr(c)
-          for c in characters)).lower()
+        folded = [_regex.fold_case(FULL_CASE_FOLDING, chr(c)).lower() for c in
+          characters]
+        string = ''.join(folded)
+
+        # A folded character can be longer than the original, so we need to know
+        # which character each position in the folded string came from.
+        origins = [i for i, f in enumerate(folded) for _ in f]
         chunks = []
 
         for e in expanded:
             found = string.find(e)
 
             while found >= 0:
-                chunks.append((found, found + len(e)))
+                chunks.append((origins[found], origins[found + len(e) - 1] +
+                  1))
                 found = string.find(e, found + 1)
 
         pos = 0
