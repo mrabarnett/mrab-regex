@@ -16334,6 +16334,23 @@ backtrack:
 
                     --pos;
 
+                    /* Is it a partial match? Every character folds to at least
+                     * one, so a truncated string starts less than
+                     * folded_length before the end of the slice.
+                     */
+                    if (state->partial_side == RE_PARTIAL_RIGHT) {
+                        Py_ssize_t p;
+
+                        for (p = pos; p >= limit && p > state->slice_end -
+                          folded_length; p--) {
+                            RE_Position next_position;
+
+                            if (try_match_STRING_FLD(state, &node->next_1,
+                              test, p, &next_position) == RE_ERROR_PARTIAL)
+                                return RE_ERROR_PARTIAL;
+                        }
+                    }
+
                     for (;;) {
                         Py_ssize_t found;
                         Py_ssize_t new_pos;

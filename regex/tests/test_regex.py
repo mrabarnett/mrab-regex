@@ -5166,6 +5166,37 @@ thing
         with self.assertRaises(OverflowError):
             pattern.__sizeof__()
 
+    def test_partial_greedy_repeat_before_folded_string(self):
+        for pattern, text, whole in [
+          (r"(?if).{0,3}fist", "abfi", "abfist"),
+          (r"(?V1i).{0,3}fist", "abFI", "abFIST"),
+          (r"(?if).{0,3}fist", "abf", "abfist"),
+          (r"(?if)[0-9a-f]*fist", "12fi", "12fist"),
+          (r"(?if)x.{0,3}fist", "xabfi", "xabfist"),
+          (r"(?if).{0,3}(fist)a", "abfis", "abfista"),
+          (r"(?if).{0,4}fist", "ab\uFB01", "ab\uFB01st"),
+          (r"(?if).{0,4}assa", "aba\xDF", "aba\xDFa"),
+          (r"(?if).{0,4}\uFB03x", "ab\uFB00", "ab\uFB00ix"),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                self.assertTrue(regex.fullmatch(pattern, whole))
+                for func in (regex.match, regex.fullmatch, regex.search):
+                    m = func(pattern, text, partial=True)
+                    self.assertIsNotNone(m)
+                    self.assertTrue(m.partial)
+                    self.assertEqual(m.span(), (0, len(text)))
+                self.assertIsNone(regex.fullmatch(pattern, text))
+
+        # The string can't start within the limits of the repeat.
+        for pattern, text in [
+          (r"(?if).{0,3}fist", "abcdfi"),
+          (r"(?if)[ab]{3,5}fist", "abfi"),
+          (r"(?if).{0,3}fist", "abfa"),
+          (r"(?if).{0,3}fist", "abfi "),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                self.assertIsNone(regex.fullmatch(pattern, text, partial=True))
+
 def test_main():
     unittest.main(verbosity=2)
 
