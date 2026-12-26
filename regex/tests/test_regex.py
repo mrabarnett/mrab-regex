@@ -5037,6 +5037,44 @@ thing
         with self.assertRaises(OverflowError):
             pattern.__sizeof__()
 
+    def test_partial_greedy_repeat_before_lookbehind(self):
+        # The text ends after a complete iteration, but more iterations could
+        # follow.
+        for pattern, text, whole in [
+          (r"(\w)+(?<=a)x", "b", "bax"),
+          (r"(\w)+(?<=a)x", "bb", "bbax"),
+          (r"(\w)*(?<=a)x", "bb", "bbax"),
+          (r"(\w){1,3}(?<=a)x", "bb", "bbax"),
+          (r"(?:\w-)*(?<=b-)x", "a-", "a-b-x"),
+          (r"(?:\w-)+(?<=b-)x", "a-a-", "a-a-b-x"),
+          (r"(?:(\w)+(?<=a)|b)-", "bb", "bba-"),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                self.assertTrue(regex.fullmatch(pattern, whole))
+                for func in (regex.match, regex.fullmatch, regex.search):
+                    m = func(pattern, text, partial=True)
+                    self.assertIsNotNone(m)
+                    self.assertTrue(m.partial)
+                    self.assertEqual(m.span(), (0, len(text)))
+
+        m = regex.match(r"(?r)x(?=a)(\w)+", "bb", partial=True)
+        self.assertIsNotNone(m)
+        self.assertEqual((m.span(), m.partial), ((0, 2), True))
+
+        # A complete match still comes first.
+        for pattern, text in [(r"(\w)+", "bb"), (r"(?:\w-)*(?<=b-)", "a-b-"),
+          (r"(\w)+(?<=b)", "bb")]:
+            m = regex.fullmatch(pattern, text, partial=True)
+            self.assertEqual((m.span(), m.partial), ((0, len(text)), False))
+
+        # The repeat in the lookahead has matched, so it needn't continue.
+        self.assertIsNone(regex.match(r"(?=(\w)+)[xy]", "ab", partial=True))
+
+        # No more iterations are allowed, or the text goes on.
+        self.assertIsNone(regex.match(r"(\w){1,2}(?<=a)x", "bb", partial=True))
+        self.assertIsNone(regex.match(r"(\w)+(?<=a)x", "bb ", partial=True))
+        self.assertIsNone(regex.match(r"(\w)+(?<=a)x", "bb"))
+
 def test_main():
     unittest.main(verbosity=2)
 
