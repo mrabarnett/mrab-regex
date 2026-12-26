@@ -4903,6 +4903,23 @@ thing
         self.assertEqual(regex.fullmatch(r'(?rif)first.??a', 'tbba',
           partial=True), None)
 
+    def test_nested_repeat_without_group_reference(self):
+        # A failed match took exponential time because the repeats weren't
+        # guarded, although there's no reference to a group.
+        for pattern, text in [
+          (r'(?:a+)+b', 'a' * 50),
+          (r'^(\w+\s?)*$', 'a' * 50 + '!'),
+          (r'(?r)b(?:a+)+', 'a' * 50),
+          ]:
+            with self.subTest(pattern=pattern):
+                self.assertEqual(regex.search(pattern, text, timeout=10), None)
+
+        # The guards mustn't be used if there's a reference to a group.
+        self.assertEqual(regex.fullmatch(r'(a+)*(?(1)b|c)', 'aab').span(), (0,
+          3))
+        self.assertEqual(regex.fullmatch(r'(?P<x>\w+)*=(?P=x)', 'key=y').span(),
+          (0, 5))
+
     def test_line_ending(self):
       self.assertEqual(regex.findall(r'\R', '\r\n\n\x0B\f\r\x85\u2028\u2029'),
         ['\r\n', '\n', '\x0B', '\f', '\r', '\x85', '\u2028', '\u2029'])
