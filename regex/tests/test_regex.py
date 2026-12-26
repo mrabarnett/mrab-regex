@@ -5037,6 +5037,38 @@ thing
         with self.assertRaises(OverflowError):
             pattern.__sizeof__()
 
+    def test_skip_restores_slice(self):
+        # (*SKIP) in the normal match mustn't affect the partial match.
+        for pattern, text, span in [
+          (r"a(*SKIP)b", "xa", (1, 2)),
+          (r"a(*SKIP)bc", "xab", (1, 3)),
+          (r"(?r)b(*SKIP)a", "ax", (0, 1)),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search(pattern, text, partial=True)
+                self.assertIsNotNone(m)
+                self.assertEqual((m.span(), m.partial), (span, True))
+                self.assertEqual((m.pos, m.endpos), (0, len(text)))
+
+        m = regex.search(r"(?r)b(*SKIP)a", "cbx", partial=True)
+        self.assertEqual((m.span(), m.partial), ((0, 0), True))
+
+        # Nor must it affect the match object.
+        for pattern, text in [(r"a(*SKIP)b|c", "ac"), (r"(?r)b(*SKIP)a|c", "cb")]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search(pattern, text)
+                self.assertEqual((m.group(), m.pos, m.endpos), ("c", 0, 2))
+        m = regex.search(r"a(*SKIP)b|c", "xacx", pos=1, endpos=3)
+        self.assertEqual((m.group(), m.pos, m.endpos), ("c", 1, 3))
+        self.assertEqual([(m.span(), m.pos, m.endpos) for m in
+          regex.finditer(r"a(*SKIP)b", "abxab")], [((0, 2), 0, 5), ((3, 5), 0, 5)])
+
+        # Nor the next overlapped match.
+        self.assertEqual(regex.findall(r"ab(*SKIP)a", "ababa", overlapped=True),
+          ["aba", "aba"])
+        self.assertEqual(regex.findall(r"(?r)a(*SKIP)ba", "ababa",
+          overlapped=True), ["aba", "aba"])
+
 def test_main():
     unittest.main(verbosity=2)
 
