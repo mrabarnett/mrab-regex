@@ -1,3 +1,39 @@
+Version 2026.12.27:
+
+    Git issue 691: 2026.12.26: a failed match with nested repeats takes exponential time since the fix for #683
+
+    Git issue 692: Full case folding misses matches when a sharp s comes before another sharp s or "ss" in the pattern
+
+    Git issue 693: BESTMATCH never returns and takes more and more memory for a repeated group that can match nothing through a fuzzy deletion
+
+    PR 694: Fix full case folding after a character that becomes longer when folded
+
+    PR 695: Fix BESTMATCH not returning after a failed attempt with more errors
+
+    PR 696: Guard a repeat again if there's no reference to a group
+
+    Git issue 697: search(partial=True) gives None instead of an empty partial match for some patterns
+
+    PR 699: Fix partial search when a match can only start after the end of the text
+
+    Git issue 698: Fuzzy search with partial=True misses a start on the last character when the pattern begins with a dot and DOTALL is on
+
+    PR 700: Fix start of a fuzzy partial match if the pattern begins with a dot and DOTALL
+
+    Git issue 701: With partial=True, a greedy repeat before a full-case-folded string can give None
+
+    PR 702: Fix missing partial match for a greedy repeat before a full-case-folded string
+
+    Git issue 703: With partial=True, (*SKIP) in the first attempt changes the start of the partial search and Match.pos
+
+    PR 704: Restore the slice after (*SKIP)
+
+    Git issue 705: With partial=True, a greedy repeat of a group that reaches the end of the text before a lookbehind gives None
+
+    PR 706: Fix missing partial match for a greedy repeat before a lookbehind
+
+    PR 707: Fix the failed upload to PyPI, and keep __pycache__ out of the wheels
+
 Version 2026.12.26:
 
     PR 674: Build the Linux and macOS wheels with profile-guided optimisation

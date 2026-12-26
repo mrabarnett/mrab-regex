@@ -12829,9 +12829,8 @@ advance:
              * because the result could be different when the group has matched
              * something else.
              */
-            try_body = changed && (rp_data->count < node->values[2] ||
-              ~node->values[2] == 0);
             partial_body = false;
+            try_body = changed && (rp_data->count < node->values[2] ||
               ~node->values[2] == 0) && (state->pattern->has_group_refs ||
               !is_repeat_guarded(state, index, state->text_pos,
               RE_STATUS_BODY));

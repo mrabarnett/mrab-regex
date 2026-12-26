@@ -4903,6 +4903,7 @@ thing
         # ENHANCEMATCH stopped too early for the same reason.
         self.assertEqual(regex.fullmatch(r'(?e)(?:(?:b){d<=1}){2,3}c',
           'c').fuzzy_counts, (0, 0, 2))
+
     def test_full_case_folding_after_expanding_character(self):
         # A character that becomes longer when folded moved the later parts of
         # the string that need full case-folding.
@@ -5015,6 +5016,7 @@ thing
         self.assertEqual([(m.span(), m.partial) for m in
           regex.finditer(r'(?<=a)b', 'ab-', partial=True)], [((1, 2), False),
           ((3, 3), True)])
+
     def test_nested_repeat_without_group_reference(self):
         # A failed match took exponential time because the repeats weren't
         # guarded, although there's no reference to a group.
@@ -5177,6 +5179,33 @@ thing
           (r"(?:\w-)*(?<=b-)x", "a-", "a-b-x"),
           (r"(?:\w-)+(?<=b-)x", "a-a-", "a-a-b-x"),
           (r"(?:(\w)+(?<=a)|b)-", "bb", "bba-"),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                self.assertTrue(regex.fullmatch(pattern, whole))
+                for func in (regex.match, regex.fullmatch, regex.search):
+                    m = func(pattern, text, partial=True)
+                    self.assertIsNotNone(m)
+                    self.assertTrue(m.partial)
+                    self.assertEqual(m.span(), (0, len(text)))
+
+        m = regex.match(r"(?r)x(?=a)(\w)+", "bb", partial=True)
+        self.assertIsNotNone(m)
+        self.assertEqual((m.span(), m.partial), ((0, 2), True))
+
+        # A complete match still comes first.
+        for pattern, text in [(r"(\w)+", "bb"), (r"(?:\w-)*(?<=b-)", "a-b-"),
+          (r"(\w)+(?<=b)", "bb")]:
+            m = regex.fullmatch(pattern, text, partial=True)
+            self.assertEqual((m.span(), m.partial), ((0, len(text)), False))
+
+        # The repeat in the lookahead has matched, so it needn't continue.
+        self.assertIsNone(regex.match(r"(?=(\w)+)[xy]", "ab", partial=True))
+
+        # No more iterations are allowed, or the text goes on.
+        self.assertIsNone(regex.match(r"(\w){1,2}(?<=a)x", "bb", partial=True))
+        self.assertIsNone(regex.match(r"(\w)+(?<=a)x", "bb ", partial=True))
+        self.assertIsNone(regex.match(r"(\w)+(?<=a)x", "bb"))
+
     def test_skip_restores_slice(self):
         # (*SKIP) in the normal match mustn't affect the partial match.
         for pattern, text, span in [
@@ -5208,6 +5237,7 @@ thing
           ["aba", "aba"])
         self.assertEqual(regex.findall(r"(?r)a(*SKIP)ba", "ababa",
           overlapped=True), ["aba", "aba"])
+
     def test_partial_greedy_repeat_before_folded_string(self):
         for pattern, text, whole in [
           (r"(?if).{0,3}fist", "abfi", "abfist"),
@@ -5227,24 +5257,6 @@ thing
                     self.assertIsNotNone(m)
                     self.assertTrue(m.partial)
                     self.assertEqual(m.span(), (0, len(text)))
-
-        m = regex.match(r"(?r)x(?=a)(\w)+", "bb", partial=True)
-        self.assertIsNotNone(m)
-        self.assertEqual((m.span(), m.partial), ((0, 2), True))
-
-        # A complete match still comes first.
-        for pattern, text in [(r"(\w)+", "bb"), (r"(?:\w-)*(?<=b-)", "a-b-"),
-          (r"(\w)+(?<=b)", "bb")]:
-            m = regex.fullmatch(pattern, text, partial=True)
-            self.assertEqual((m.span(), m.partial), ((0, len(text)), False))
-
-        # The repeat in the lookahead has matched, so it needn't continue.
-        self.assertIsNone(regex.match(r"(?=(\w)+)[xy]", "ab", partial=True))
-
-        # No more iterations are allowed, or the text goes on.
-        self.assertIsNone(regex.match(r"(\w){1,2}(?<=a)x", "bb", partial=True))
-        self.assertIsNone(regex.match(r"(\w)+(?<=a)x", "bb ", partial=True))
-        self.assertIsNone(regex.match(r"(\w)+(?<=a)x", "bb"))
                 self.assertIsNone(regex.fullmatch(pattern, text))
 
         # The string can't start within the limits of the repeat.
