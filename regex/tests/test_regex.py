@@ -4036,6 +4036,23 @@ thing
         self.assertEqual(regex.findall(r'''(?(DEFINE)(?P<mydef>(?:(?![a-d]).)))(?&mydef)+''',
           'abcdefgh'), ['efgh'])
 
+        # A single visible group after the DEFINE.
+        self.assertEqual(regex.findall(r'(?(DEFINE)(?P<num>\d+))id=(?&num),name=(\w+)',
+          'id=12,name=bob id=3,name=al'), ['bob', 'al'])
+        self.assertEqual(regex.findall(r'(?(DEFINE)(?P<num>\d+))id=((?&num))',
+          'id=12 id=3'), ['12', '3'])
+        self.assertEqual(regex.findall(r'(?r)(?(DEFINE)(?P<num>\d+))id=((?&num))',
+          'id=12 id=3'), ['3', '12'])
+        self.assertEqual(regex.findall(r'id=((?&num))(?(DEFINE)(?P<num>\d+))',
+          'id=12 id=3'), ['12', '3'])
+
+        # A single group that occurs more than once.
+        self.assertEqual(regex.findall(r'(?|(a)|(b))', 'ab'), ['a', 'b'])
+        self.assertEqual(regex.findall(r'(?P<x>a)|(?P<x>b)', 'ab'), ['a',
+          'b'])
+        self.assertEqual(regex.findall(r'(?|(a)(c)|(b))', 'acb'), [('a', 'c'),
+          ('b', '')])
+
         # Hg issue 238: Not fully re backward compatible
         self.assertEqual(regex.findall(r'((\w{1,3})(\.{2,10})){1,3}',
           '"Erm....yes. T..T...Thank you for that."'), [('Erm....', 'Erm',

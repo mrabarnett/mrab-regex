@@ -551,6 +551,7 @@ typedef struct PatternObject {
     RE_Node* start_test;
     size_t true_group_count; /* The true number of capture groups. */
     size_t public_group_count; /* The number of public capture groups. */
+    size_t visible_group; /* The public number of the last visible capture group. */
     size_t visible_capture_count; /* The number of capture groups that are visible (not hidden in (?(DEFINE)...). */
     size_t repeat_count; /* The number of repeats. */
     Py_ssize_t group_end_index; /* The number of group closures. */
@@ -22687,7 +22688,9 @@ static PyObject* pattern_findall(PatternObject* self, PyObject* args, PyObject*
                 goto error;
             break;
         case 1:
-            item = state_get_group(&state, 1, string, true);
+            /* The visible group isn't group 1 if it's after a DEFINE. */
+            item = state_get_group(&state, (Py_ssize_t)self->visible_group,
+              string, true);
             if (!item)
                 goto error;
             break;
@@ -25112,8 +25115,14 @@ Py_LOCAL_INLINE(int) build_GROUP(RE_CompileArgs* args) {
     args->has_repeats |= subargs.has_repeats;
     args->visible_capture_count = subargs.visible_capture_count;
 
-    if (!args->in_define)
+    /* A group that occurs more than once, as in (?|(a)|(b)), is counted once if
+     * it's the only one.
+     */
+    if (!args->in_define && (args->visible_capture_count == 0 ||
+      args->pattern->visible_group != public_group)) {
         ++args->visible_capture_count;
+        args->pattern->visible_group = public_group;
+    }
 
     ++args->code;
 
@@ -26390,6 +26399,7 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     self->true_group_count = 0;
     self->public_group_count = public_group_count;
     self->visible_capture_count = 0;
+    self->visible_group = 0;
     self->group_end_index = 0;
     self->groupindex = groupindex;
     self->indexgroup = indexgroup;
