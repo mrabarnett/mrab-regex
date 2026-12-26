@@ -11872,6 +11872,77 @@ Py_LOCAL_INLINE(bool) partial_string_match_ign(RE_State* state, RE_Node* node,
     return true;
 }
 
+/* Checks whether a search that has failed at every position up to the end of
+ * the text could still succeed if there was more text.
+ *
+ * A match that starts later on can succeed only if the pattern looks at what's
+ * before its start, i.e. it has a lookbehind or looks for a line or word
+ * boundary. It mustn't be anchored to a position that has been passed. If in
+ * doubt, the search has failed.
+ */
+Py_LOCAL_INLINE(bool) could_match_beyond_text(RE_State* state) {
+    bool looks_back;
+    size_t i;
+
+    if (state->partial_side == RE_PARTIAL_NONE || (state->reverse &&
+      state->slice_start > state->text_start))
+        return false;
+
+    looks_back = false;
+
+    for (i = 0; i < state->pattern->node_count; i++) {
+        RE_Node* node;
+
+        node = state->pattern->node_list[i];
+
+        switch (node->op) {
+        case RE_OP_BOUNDARY:
+        case RE_OP_DEFAULT_BOUNDARY:
+        case RE_OP_DEFAULT_END_OF_WORD:
+        case RE_OP_DEFAULT_START_OF_WORD:
+        case RE_OP_END_OF_LINE:
+        case RE_OP_END_OF_LINE_U:
+        case RE_OP_END_OF_WORD:
+        case RE_OP_GRAPHEME_BOUNDARY:
+        case RE_OP_START_OF_LINE:
+        case RE_OP_START_OF_LINE_U:
+        case RE_OP_START_OF_WORD:
+            looks_back = true;
+            break;
+        case RE_OP_END_OF_STRING:
+        case RE_OP_END_OF_STRING_LINE:
+        case RE_OP_END_OF_STRING_LINE_U:
+            if (state->reverse)
+                return false;
+            break;
+        case RE_OP_START_OF_STRING:
+            if (!state->reverse)
+                return false;
+            break;
+        case RE_OP_FAILURE:
+        case RE_OP_SEARCH_ANCHOR:
+            return false;
+        case RE_OP_GREEDY_REPEAT:
+        case RE_OP_GREEDY_REPEAT_ONE:
+        case RE_OP_LAZY_REPEAT:
+        case RE_OP_LAZY_REPEAT_ONE:
+            /* An unlimited lookbehind such as '(?<!a.*)' might never succeed
+             * again.
+             */
+            if ((node->step > 0) == state->reverse && ~node->values[2] == 0)
+                return false;
+            break;
+        default:
+            /* A lookbehind matches in the opposite direction. */
+            if (state->reverse ? node->step > 0 : node->step < 0)
+                looks_back = true;
+            break;
+        }
+    }
+
+    return looks_back;
+}
+
 /* Performs a depth-first match or search from the context. */
 Py_LOCAL_INLINE(int) basic_match(RE_State* state, bool search) {
     RE_EncodingTable* encoding;
@@ -11990,6 +12061,11 @@ next_match_1:
             if (status == RE_ERROR_PARTIAL) {
                 state->match_pos = new_position.text_pos;
                 return status;
+            } else if (status == RE_ERROR_FAILURE &&
+              could_match_beyond_text(state)) {
+                state->match_pos = state->reverse ? state->slice_start :
+                  state->slice_end;
+                return RE_ERROR_PARTIAL;
             } else if (status != RE_ERROR_SUCCESS)
                 return status;
 
@@ -15871,13 +15947,10 @@ backtrack:
             /* Can we advance? */
             state->text_pos = state->match_pos;
 
-            if (state->reverse) {
-                if (state->text_pos <= state->slice_start)
-                    return RE_ERROR_FAILURE;
-            } else {
-                if (state->text_pos >= state->slice_end)
-                    return RE_ERROR_FAILURE;
-            }
+            if (state->reverse ? state->text_pos <= state->slice_start :
+              state->text_pos >= state->slice_end)
+                return could_match_beyond_text(state) ? RE_ERROR_PARTIAL :
+                  RE_ERROR_FAILURE;
 
             /* Skip over any repeated leading characters. */
             switch (start_node->op) {
