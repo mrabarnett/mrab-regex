@@ -15356,6 +15356,11 @@ advance:
                 goto backtrack;
             }
 
+            /* The total might've been left by a fuzzy section that we've since
+             * backtracked out of.
+             */
+            state->total_errors = total_errors(state->fuzzy_counts);
+
             return RE_ERROR_SUCCESS;
         default: /* Illegal opcode! */
             TRACE(("UNKNOWN OP %d\n", node->op))

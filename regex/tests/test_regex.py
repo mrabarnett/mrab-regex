@@ -4860,6 +4860,27 @@ thing
             self.assertEqual([m.span() for m in regex.finditer(r'(?m)^\s*?$',
               'foo\n\n\nbar')], [(4, 4), (4, 5), (5, 5)])
 
+    def test_bestmatch_repeated_deletion(self):
+        # The number of errors that was left by a failed attempt was taken as
+        # that of the match, so the search for a better match never ended.
+        for pattern, text, span, counts in [
+          (r'(?:(?:a){d<=1}){1,2}', '', (0, 0), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'c', (0, 1), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'bc', (1, 2), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){1,2}?c', 'c', (0, 1), (0, 0, 1)),
+          (r'(?r)c(?:(?:a){d<=1}){1,2}', 'c', (0, 1), (0, 0, 1)),
+          (r'(?:(?:a){d<=1}){2,4}c', 'c', (0, 1), (0, 0, 2)),
+          # A match without errors is still preferred.
+          (r'(?:(?:a){d<=1}){1,2}c', 'ac', (0, 2), (0, 0, 0)),
+          (r'(?:(?:a){d<=1}){1,2}c', 'cac', (1, 3), (0, 0, 0)),
+          ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.search('(?b)' + pattern, text, timeout=10)
+                self.assertEqual((m.span(), m.fuzzy_counts), (span, counts))
+
+        # ENHANCEMATCH stopped too early for the same reason.
+        self.assertEqual(regex.fullmatch(r'(?e)(?:(?:b){d<=1}){2,3}c',
+          'c').fuzzy_counts, (0, 0, 2))
     def test_full_case_folding_after_expanding_character(self):
         # A character that becomes longer when folded moved the later parts of
         # the string that need full case-folding.
