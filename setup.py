@@ -37,7 +37,8 @@ class build_ext_pgo(build_ext):
 
         # The folder that has the regex package with the extension in it.
         folder = dirname(dirname(abspath(self.get_ext_fullpath(ext.name))))
-        command = [sys.executable, join("tools", "pgo_training.py")]
+        # -B, or the __pycache__ folders would end up in the wheel.
+        command = [sys.executable, "-B", join("tools", "pgo_training.py")]
         machine = self.plat_name.rpartition("-")[2]
         if clang and machine != "universal2":
             # Python itself is usually universal, and runs as the host's machine.
