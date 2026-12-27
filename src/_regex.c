@@ -624,6 +624,9 @@ typedef struct MatchObject {
     size_t fuzzy_counts[RE_FUZZY_COUNT];
     RE_FuzzyChange* fuzzy_changes;
     bool partial; /* Whether it's a partial match. */
+    #if defined(Py_GIL_DISABLED)
+    PyMutex mutex;
+    #endif
 } MatchObject;
 
 /* The ScannerObject. */
@@ -19677,9 +19680,14 @@ Py_LOCAL_INLINE(PyObject*) get_by_arg(MatchObject* self, PyObject* index,
 static PyObject* match_group(MatchObject* self, PyObject* args) {
     Py_ssize_t size;
     PyObject* result;
+    PyObject* list = NULL;
+    int status;
     Py_ssize_t i;
 
     size = PyTuple_Size(args);
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
 
     switch (size) {
     case 0:
@@ -19692,41 +19700,42 @@ static PyObject* match_group(MatchObject* self, PyObject* args) {
           false);
         break;
     default:
-    {
-        PyObject* list;
-        int status;
-
         /* group(x, y, z, ...) */
         /* Fetch multiple items. */
         list = PyList_New(0);
         if (!list)
-            return NULL;
+            goto error;
 
         for (i = 0; i < size; i++) {
             PyObject* item;
 
             item = match_get_group(self, PyTuple_GetItem(args, i), Py_None,
               false);
-            if (!item) {
-                Py_DECREF(list);
-                return NULL;
-            }
+            if (!item)
+                goto error;
 
             status = PyList_Append(list, item);
             Py_DECREF(item);
-            if (status != 0) {
-                Py_DECREF(list);
-                return NULL;
-            }
+            if (status != 0)
+                goto error;
         }
 
         result = PyList_AsTuple(list);
         Py_DECREF(list);
         break;
     }
-    }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     return result;
+
+error:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
+    Py_XDECREF(list);
+    return NULL;
 }
 
 /* Generic method for getting info from a MatchObject. */
@@ -19737,6 +19746,9 @@ Py_LOCAL_INLINE(PyObject*) get_from_match(MatchObject* self, PyObject* args,
     Py_ssize_t i;
 
     size = PyTuple_Size(args);
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
 
     switch (size) {
     case 0:
@@ -19752,7 +19764,7 @@ Py_LOCAL_INLINE(PyObject*) get_from_match(MatchObject* self, PyObject* args,
         /* Fetch multiple items. */
         result = PyTuple_New(size);
         if (!result)
-            return NULL;
+            goto error;
 
         for (i = 0; i < size; i++) {
             PyObject* item;
@@ -19761,7 +19773,7 @@ Py_LOCAL_INLINE(PyObject*) get_from_match(MatchObject* self, PyObject* args,
             item = get_by_arg(self, PyTuple_GetItem(args, i), get_by_index);
             if (!item) {
                 Py_DECREF(result);
-                return NULL;
+                goto error;
             }
 
             /* PyTuple_SET_ITEM borrows the reference. */
@@ -19770,7 +19782,16 @@ Py_LOCAL_INLINE(PyObject*) get_from_match(MatchObject* self, PyObject* args,
         break;
     }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     return result;
+
+error:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
+    return NULL;
 }
 
 /* MatchObject's 'start' method. */
@@ -19813,6 +19834,10 @@ static PyObject* match_allspans(MatchObject* self) {
     if (!list)
         return NULL;
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
+
     /* Include all the groups, including group 0 (the whole match). */
     for (i = 0; i <= self->group_count; i++) {
         PyObject* span;
@@ -19828,11 +19853,17 @@ static PyObject* match_allspans(MatchObject* self) {
             goto error;
     }
 
+#if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+#endif
     result = PyList_AsTuple(list);
     Py_DECREF(list);
     return result;
 
 error:
+#if defined(Py_GIL_DISABLED)
+PyMutex_Unlock(&self->mutex);
+#endif
     Py_DECREF(list);
     return NULL;
 }
@@ -19852,6 +19883,10 @@ static PyObject* match_allcaptures(MatchObject* self) {
     if (!list)
         return NULL;
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
+
     /* Include all the groups, including group 0 (the whole match). */
     for (i = 0; i <= self->group_count; i++) {
         PyObject* span;
@@ -19867,11 +19902,17 @@ static PyObject* match_allcaptures(MatchObject* self) {
             goto error;
     }
 
+#if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+#endif
     result = PyList_AsTuple(list);
     Py_DECREF(list);
     return result;
 
 error:
+#if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+#endif
     Py_DECREF(list);
     return NULL;
 }
@@ -19891,6 +19932,10 @@ static PyObject* match_groups(MatchObject* self, PyObject* args, PyObject*
     if (!result)
         return NULL;
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
+
     /* Group 0 is the entire matched portion of the string. */
     for (g = 0; g < self->group_count; g++) {
         PyObject* item;
@@ -19903,9 +19948,15 @@ static PyObject* match_groups(MatchObject* self, PyObject* args, PyObject*
         PyTuple_SET_ITEM(result, g, item);
     }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     return result;
 
 error:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_DECREF(result);
     return NULL;
 }
@@ -19926,6 +19977,10 @@ static PyObject* match_groupdict(MatchObject* self, PyObject* args, PyObject*
     result = PyDict_New();
     if (!result || !self->pattern->groupindex)
         return result;
+
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
 
     keys = PyMapping_Keys(self->pattern->groupindex);
     if (!keys)
@@ -19951,11 +20006,16 @@ static PyObject* match_groupdict(MatchObject* self, PyObject* args, PyObject*
             goto failed;
     }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_DECREF(keys);
-
     return result;
 
 failed:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_XDECREF(keys);
     Py_DECREF(result);
     return NULL;
@@ -19970,6 +20030,10 @@ static PyObject* match_capturesdict(MatchObject* self) {
     result = PyDict_New();
     if (!result || !self->pattern->groupindex)
         return result;
+
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
 
     keys = PyMapping_Keys(self->pattern->groupindex);
     if (!keys)
@@ -20000,11 +20064,16 @@ static PyObject* match_capturesdict(MatchObject* self) {
             goto failed;
     }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_DECREF(keys);
-
     return result;
 
 failed:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_XDECREF(keys);
     Py_DECREF(result);
     return NULL;
@@ -20338,6 +20407,9 @@ static PyObject* match_expand(MatchObject* self, PyObject* str_template) {
         return NULL;
 
     init_join_list(&join_info, false, PyUnicode_Check(self->substring));
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
 
     /* Add each part of the template to the list. */
     size = PyList_Size(replacement);
@@ -20364,12 +20436,18 @@ static PyObject* match_expand(MatchObject* self, PyObject* str_template) {
         }
     }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_DECREF(replacement);
 
     /* Convert the list to a single string (also cleans up join_info). */
     return join_list_info(&join_info);
 
 error:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     clear_join_list(&join_info);
     Py_DECREF(replacement);
     return NULL;
@@ -20480,6 +20558,10 @@ static PyObject* match_expandf(MatchObject* self, PyObject* str_template) {
     if (!format_func)
         return NULL;
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
+
     list = PyList_New(0);
     if (!list)
         goto error;
@@ -20508,14 +20590,18 @@ static PyObject* match_expandf(MatchObject* self, PyObject* str_template) {
         goto error;
 
     result = PyObject_Call(format_func, args, kwargs);
-
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_DECREF(kwargs);
     Py_DECREF(args);
     Py_DECREF(format_func);
-
     return result;
 
 error:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_XDECREF(args);
     Py_XDECREF(list);
     Py_DECREF(format_func);
@@ -20647,10 +20733,21 @@ Py_LOCAL_INLINE(Py_ssize_t) match_length(MatchObject* self) {
 
 /* MatchObject's '__getitem__' method. */
 static PyObject* match_getitem(MatchObject* self, PyObject* item) {
-    if (PySlice_Check(item))
-        return match_get_group_slice(self, item);
+    PyObject* result;
 
-    return match_get_group(self, item, Py_None, true);
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
+
+    if (PySlice_Check(item))
+        result = match_get_group_slice(self, item);
+    else
+        result = match_get_group(self, item, Py_None, true);
+
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
+    return result;
 }
 
 /* Determines the portion of the target string which is covered by the group
@@ -20688,16 +20785,25 @@ Py_LOCAL_INLINE(void) determine_target_substring(MatchObject* match,
 
 /* MatchObject's 'detach_string' method. */
 static PyObject* match_detach_string(MatchObject* self, PyObject* unused) {
-    if (self->string) {
-        Py_ssize_t start;
-        Py_ssize_t end;
-        PyObject* substring;
+    Py_ssize_t start;
+    Py_ssize_t end;
+    PyObject* substring;
 
+    /* Has it been detached already? */
+    if (!self->string)
+        Py_RETURN_NONE;
+
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
+
+    /* Check again in case of a race condition. */
+    if (self->string) {
         determine_target_substring(self, &start, &end);
 
         substring = get_slice(self->string, start, end);
         if (!substring)
-            return NULL;
+            goto error;
 
         Py_XDECREF(self->substring);
         self->substring = substring;
@@ -20707,7 +20813,16 @@ static PyObject* match_detach_string(MatchObject* self, PyObject* unused) {
         self->string = NULL;
     }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_RETURN_NONE;
+
+error:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
+    return NULL;
 }
 
 /* The documentation of a MatchObject. */
@@ -21132,6 +21247,9 @@ Py_LOCAL_INLINE(PyObject*) make_match_copy(MatchObject* self) {
       sizeof(self->fuzzy_counts));
     match->fuzzy_changes = NULL; /* Copy them later. */
     match->partial = self->partial;
+    #if defined(Py_GIL_DISABLED)
+    memset(&match->mutex, 0, sizeof(match->mutex));
+    #endif
     Py_INCREF(match->string);
     Py_INCREF(match->substring);
     Py_INCREF(match->pattern);

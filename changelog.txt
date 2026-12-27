@@ -1,3 +1,15 @@
+Version 2026.12.29:
+
+    Git issue 505: EncodingWarning when PYTHONWARNDEFAULTENCODING set
+
+    PR 666: Use locale.getencoding() to avoid EncodingWarning
+
+    Git issue 710: A backreference to a group in nested repeats still misses matches that re finds (left over from #683)
+
+    Git issue 711: Match.detach_string() can crash when threads share a match on the free-threaded build
+
+    PR 712: Fix the remaining guards of a repeat before a reference to a group
+
 Version 2026.12.28:
 
     PR 708: Put back the fix for the failed upload to PyPI
