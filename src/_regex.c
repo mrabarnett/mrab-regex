@@ -373,6 +373,7 @@ typedef struct RE_CallRefInfo {
 /* Info about a repeat. */
 typedef struct RE_RepeatInfo {
     RE_STATUS_T status;
+    bool body_uses_groups; /* Whether the body refers to or calls a group. */
 } RE_RepeatInfo;
 
 /* Info about a string argument. */
@@ -597,6 +598,7 @@ typedef struct PatternObject {
     RE_Node* req_string; /* The required string. */
     bool is_fuzzy; /* Whether it's a fuzzy pattern. */
     bool has_group_refs; /* Whether there's a reference to a capture group. */
+    size_t group_use_count; /* The number of references to and calls of groups. */
     bool do_search_start; /* Whether to do an initial search. */
     #if defined(Py_GIL_DISABLED)
     PyMutex mutex;
@@ -9704,6 +9706,9 @@ Py_LOCAL_INLINE(bool) guard_repeat_range(RE_State* state, size_t index,
 }
 
 /* Checks whether a position is guarded against further matching for a repeat.
+ *
+ * If there's a reference to a group, a guard can't be relied on because the
+ * result could be different when the group has matched something else.
  */
 Py_LOCAL_INLINE(bool) is_repeat_guarded(RE_State* state, size_t index,
   Py_ssize_t text_pos, RE_STATUS_T guard_type) {
@@ -9711,7 +9716,7 @@ Py_LOCAL_INLINE(bool) is_repeat_guarded(RE_State* state, size_t index,
 
     /* Is a guard active here? */
     if (!(state->pattern->repeat_info[index].status & guard_type) ||
-      state->is_fuzzy)
+      state->is_fuzzy || state->pattern->has_group_refs)
         return false;
 
     /* Which guard list? */
@@ -9721,6 +9726,24 @@ Py_LOCAL_INLINE(bool) is_repeat_guarded(RE_State* state, size_t index,
         guard_list = &get_repeat_data(state, index)->tail_guard_list;
 
     return is_guarded(guard_list, text_pos);
+}
+
+/* Checks whether anything has changed since the start of an iteration of a
+ * repeat that could let another iteration do something different.
+ *
+ * If the repeat is unlimited and the iteration has matched an empty string, a
+ * change to a capture group matters only if the body refers to a group.
+ */
+Py_LOCAL_INLINE(bool) iteration_changed(RE_State* state, RE_Node* node,
+  RE_RepeatData* rp_data) {
+    if (state->text_pos != rp_data->start)
+        return true;
+
+    if (rp_data->capture_change == state->capture_change)
+        return false;
+
+    return ~node->values[2] != 0 || state->is_fuzzy ||
+      state->pattern->repeat_info[node->values[0]].body_uses_groups;
 }
 
 /* Checks whether the body of an unlimited repeat could repeat indefinitely
@@ -12807,8 +12830,7 @@ advance:
 
             /* Have we advanced through the text or has a capture group change?
              */
-            changed = rp_data->capture_change != state->capture_change ||
-              state->text_pos != rp_data->start;
+            changed = iteration_changed(state, node, rp_data);
 
             /* Additional checks are needed if there's fuzzy matching. */
             if (changed && state->is_fuzzy && rp_data->count >=
@@ -12823,17 +12845,11 @@ advance:
             TRACE(("    min is %u, max is %u, count is %" PY_FORMAT_SIZE_T "u\n",
               node->values[1], node->values[2], rp_data->count))
 
-            /* Could the body or tail match?
-             *
-             * If there's a reference to a group, a guard can't be relied on
-             * because the result could be different when the group has matched
-             * something else.
-             */
+            /* Could the body or tail match? */
             partial_body = false;
             try_body = changed && (rp_data->count < node->values[2] ||
-              ~node->values[2] == 0) && (state->pattern->has_group_refs ||
-              !is_repeat_guarded(state, index, state->text_pos,
-              RE_STATUS_BODY));
+              ~node->values[2] == 0) && !is_repeat_guarded(state, index,
+              state->text_pos, RE_STATUS_BODY);
             if (try_body) {
                 body_status = try_match(state, &node->next_1, state->text_pos,
                   &next_body_position);
@@ -13061,8 +13077,7 @@ advance:
 
             /* Have we advanced through the text or has a capture group change?
              */
-            changed = rp_data->capture_change != state->capture_change ||
-              state->text_pos != rp_data->start;
+            changed = iteration_changed(state, node, rp_data);
 
             /* Additional checks are needed if there's fuzzy matching. */
             if (changed && state->is_fuzzy && rp_data->count >=
@@ -13621,9 +13636,8 @@ advance:
                     /* The number of repeats is below the minimum. */
                     break;
 
-                if (state->pattern->has_group_refs || !is_repeat_guarded(state,
-                  index, state->text_pos + (Py_ssize_t)count * node->step,
-                  RE_STATUS_TAIL)) {
+                if (!is_repeat_guarded(state, index, state->text_pos +
+                  (Py_ssize_t)count * node->step, RE_STATUS_TAIL)) {
                     /* It's not guarded at this position. */
                     match = true;
                     break;
@@ -16611,9 +16625,9 @@ backtrack:
                         if (status < 0)
                             return status;
 
-                        if (state->pattern->has_group_refs || (status ==
-                          RE_ERROR_SUCCESS && !is_repeat_guarded(state, index,
-                          pos, RE_STATUS_TAIL))) {
+                        if (status == RE_ERROR_SUCCESS &&
+                          !is_repeat_guarded(state, index, pos,
+                          RE_STATUS_TAIL)) {
                             match = true;
                             break;
                         }
@@ -24543,6 +24557,7 @@ Py_LOCAL_INLINE(bool) record_ref_group(PatternObject* pattern, size_t group) {
 
     pattern->group_info[group - 1].referenced = true;
     pattern->has_group_refs = true;
+    ++pattern->group_use_count;
 
     return true;
 }
@@ -25366,6 +25381,8 @@ Py_LOCAL_INLINE(int) build_GROUP_CALL(RE_CompileArgs* args) {
     if (!record_call_ref_used(args->pattern, call_ref))
         return RE_ERROR_MEMORY;
 
+    ++args->pattern->group_use_count;
+
     /* Append the node. */
     add_node(args->end, node);
     args->end = node;
@@ -25680,6 +25697,7 @@ Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
          */
         size_t index;
         RE_Node* repeat_node;
+        size_t group_use_count;
         RE_CompileArgs subargs;
 
         if (min_count > 0) {
@@ -25741,12 +25759,17 @@ Py_LOCAL_INLINE(int) build_REPEAT(RE_CompileArgs* args) {
 
             /* Compile the 'body' and check that we've reached the end of it.
              */
+            group_use_count = args->pattern->group_use_count;
+
             subargs = *args;
             subargs.visible_captures = true;
             ++subargs.repeat_depth;
             status = build_sequence(&subargs);
             if (status != RE_ERROR_SUCCESS)
                 return status;
+
+            args->pattern->repeat_info[index].body_uses_groups =
+              args->pattern->group_use_count != group_use_count;
 
             if (subargs.code[0] != RE_OP_END)
                 return RE_ERROR_ILLEGAL;
@@ -26615,6 +26638,7 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     self->group_info_capacity = 0;
     self->group_info = NULL;
     self->has_group_refs = false;
+    self->group_use_count = 0;
     self->call_ref_info_capacity = 0;
     self->call_ref_info_count = 0;
     self->call_ref_info = NULL;
