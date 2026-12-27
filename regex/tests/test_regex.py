@@ -723,6 +723,18 @@ class RegexTests(unittest.TestCase):
             self.assertEqual(repr(type(regex.compile('^pattern$', flag))),
               self.PATTERN_CLASS)
 
+    def test_encoding_warning(self):
+        # Git issue 505: EncodingWarning when PYTHONWARNDEFAULTENCODING set
+        import os
+        import subprocess
+
+        # Run next to this copy of regex so that the child process imports it.
+        result = subprocess.run([sys.executable, "-X", "warn_default_encoding",
+          "-W", "error::EncodingWarning", "-c", "import regex; regex.compile('a')"],
+          capture_output=True, cwd=os.path.dirname(os.path.dirname(regex.__file__)))
+        self.assertEqual(result.returncode, 0,
+          result.stderr.decode(errors="replace"))
+
     def test_sre_character_literals(self):
         for i in [0, 8, 16, 32, 64, 127, 128, 255]:
             self.assertEqual(bool(regex.match(r"\%03o" % i, chr(i))), True)
