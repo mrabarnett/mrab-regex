@@ -19853,17 +19853,17 @@ static PyObject* match_allspans(MatchObject* self) {
             goto error;
     }
 
-#if defined(Py_GIL_DISABLED)
+    #if defined(Py_GIL_DISABLED)
     PyMutex_Unlock(&self->mutex);
-#endif
+    #endif
     result = PyList_AsTuple(list);
     Py_DECREF(list);
     return result;
 
 error:
-#if defined(Py_GIL_DISABLED)
-PyMutex_Unlock(&self->mutex);
-#endif
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     Py_DECREF(list);
     return NULL;
 }
@@ -19902,17 +19902,17 @@ static PyObject* match_allcaptures(MatchObject* self) {
             goto error;
     }
 
-#if defined(Py_GIL_DISABLED)
+    #if defined(Py_GIL_DISABLED)
     PyMutex_Unlock(&self->mutex);
-#endif
+    #endif
     result = PyList_AsTuple(list);
     Py_DECREF(list);
     return result;
 
 error:
-#if defined(Py_GIL_DISABLED)
+    #if defined(Py_GIL_DISABLED)
     PyMutex_Unlock(&self->mutex);
-#endif
+    #endif
     Py_DECREF(list);
     return NULL;
 }
@@ -21230,6 +21230,9 @@ Py_LOCAL_INLINE(PyObject*) make_match_copy(MatchObject* self) {
     if (!match)
         return NULL;
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
     match->string = self->string;
     match->substring = self->substring;
     match->substring_offset = self->substring_offset;
@@ -21258,10 +21261,8 @@ Py_LOCAL_INLINE(PyObject*) make_match_copy(MatchObject* self) {
     /* Copy the groups to the MatchObject. */
     if (self->group_count > 0) {
         match->groups = copy_groups(self->groups, self->group_count);
-        if (!match->groups) {
-            Py_DECREF(match);
-            return NULL;
-        }
+        if (!match->groups)
+            goto error;
     }
 
     /* Copy the fuzzy changes to the MatchObject. */
@@ -21273,14 +21274,23 @@ Py_LOCAL_INLINE(PyObject*) make_match_copy(MatchObject* self) {
           self->fuzzy_counts[RE_FUZZY_INS] + self->fuzzy_counts[RE_FUZZY_DEL];
         size = (size_t)total_changes * sizeof(RE_FuzzyChange);
         match->fuzzy_changes = (RE_FuzzyChange*)re_alloc(size);
-        if (!match->fuzzy_changes) {
-            Py_DECREF(match);
-            return NULL;
-        }
+        if (!match->fuzzy_changes)
+            goto error;
+
         Py_MEMCPY(match->fuzzy_changes, self->fuzzy_changes, size);
     }
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
     return (PyObject*)match;
+
+error:
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
+    Py_DECREF(match);
+    return NULL;
 }
 
 /* Creates a new MatchObject. */
@@ -21352,6 +21362,9 @@ Py_LOCAL_INLINE(PyObject*) pattern_new_match(PatternObject* pattern, RE_State*
         match->lastindex = state->lastindex;
         match->lastgroup = state->lastgroup;
 
+        #if defined(Py_GIL_DISABLED)
+        memset(&match->mutex, 0, sizeof(match->mutex));
+        #endif
         return (PyObject*)match;
     } else if (status == 0) {
         /* No match. */
