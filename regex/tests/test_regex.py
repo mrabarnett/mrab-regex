@@ -5034,6 +5034,39 @@ thing
         self.assertEqual(regex.fullmatch(r'(?P<x>\w+)*=(?P=x)', 'key=y').span(),
           (0, 5))
 
+    def test_nested_repeat_with_group_reference(self):
+        # What a group has matched can decide whether the rest of the pattern
+        # matches, so a position mustn't be ruled out after 1 failure.
+        for pattern, text, spans in [
+          (r"((\w)*)+=\1", "key=y", [(0, 5), (2, 3), (2, 3)]),
+          (r"((\w+)*?)+=\1", "key=y", [(0, 5), (2, 3), (2, 3)]),
+          (r"(?:(\w+)??,?)*;\1", "a,bc;c", [(0, 6), (3, 4)]),
+          (r"((a)*)+b\1", "aaba", [(0, 4), (1, 2), (1, 2)]),
+          (r"((a+)*?)+b\1", "aaba", [(0, 4), (1, 2), (1, 2)]),
+          (r"(?:()??)*a\1", "a", [(0, 1), (0, 0)]),
+          (r"(?:(.{0,2})*?)*b+\1", "bacb", [(0, 4), (3, 3)]),
+          (r"((\w{0,2}){0,2})+b\1", "caaabaa", [(0, 7), (2, 4), (4, 4)]),
+          (r"(a?)*?(\1)?\1", "a", [(0, 1), (1, 1), (1, 1)]),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.fullmatch(pattern, text)
+                self.assertIsNotNone(m)
+                self.assertEqual(list(m.regs), spans)
+
+        self.assertEqual(regex.search(r"(?:([ab]{0,2})*?)*a*?\1",
+          "cabbb").regs, ((0, 0), (0, 0)))
+        self.assertEqual(regex.search(r"(?:((a)*?)*?)*?a\1", "bacbbbc").regs,
+          ((1, 2), (1, 1), (-1, -1)))
+
+        # After an iteration that's empty, the body isn't tried again just
+        # because a group has changed. That would take over 20 seconds here.
+        self.assertIsNone(regex.fullmatch(r"(?:(\w?)+)*?((b|ab)){1,3}?(\1)?\1",
+          "abbbcac", timeout=20))
+
+        # But it's tried again if it refers to a group.
+        self.assertEqual(regex.match(r"(?:()|(?(1)()|z))*(?(2)a|z)", "a").regs,
+          ((0, 1), (0, 0), (0, 0)))
+
     def test_line_ending(self):
       self.assertEqual(regex.findall(r'\R', '\r\n\n\x0B\f\r\x85\u2028\u2029'),
         ['\r\n', '\n', '\x0B', '\f', '\r', '\x85', '\u2028', '\u2029'])
