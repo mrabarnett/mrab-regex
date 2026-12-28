@@ -5129,6 +5129,48 @@ thing
                 results = run(lambda: regex.splititer(sep, text))
                 self.assertEqual(len(results), 201)
 
+    def test_shared_match_detach_string(self):
+        # detach_string() can be called while another thread uses the match.
+        import copy
+        import threading
+
+        pattern = regex.compile(r"\w+ (\d+)")
+
+        def run(func):
+            matches = [pattern.search("fox %d" % i) for i in range(5000)]
+            barrier = threading.Barrier(2)
+            results = []
+
+            def detach():
+                for m in matches:
+                    barrier.wait()
+                    m.detach_string()
+
+            def use():
+                for m in matches:
+                    barrier.wait()
+                    try:
+                        results.append(func(m))
+                    except SystemError as e:
+                        results.append(e)
+
+            threads = [threading.Thread(target=detach),
+              threading.Thread(target=use)]
+
+            for t in threads:
+                t.start()
+
+            for t in threads:
+                t.join()
+
+            return results
+
+        for i, m in enumerate(run(copy.copy)):
+            self.assertEqual(m[1], str(i))
+
+        for i, string in enumerate(run(lambda m: m.string)):
+            self.assertIn(string, (None, "fox %d" % i))
+
     def test_sparse_repeat_checkpoints_define_and_reuse(self):
         # Exercise sparse active-repeat checkpoints with many dormant repeats in
         # (?(DEFINE)...), nested subroutine calls, backtracking, guard resets,

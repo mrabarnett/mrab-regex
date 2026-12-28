@@ -21022,14 +21022,19 @@ static PyObject* match_lastgroup(PyObject* self_, void* unused) {
 /* MatchObject's 'string' attribute. */
 static PyObject* match_string(PyObject* self_, void* unused) {
     MatchObject* self;
+    PyObject* string;
 
     self = (MatchObject*)self_;
 
-    if (self->string) {
-        Py_INCREF(self->string);
-        return self->string;
-    } else
-        Py_RETURN_NONE;
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
+    string = self->string ? self->string : Py_None;
+    Py_INCREF(string);
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Unlock(&self->mutex);
+    #endif
+    return string;
 }
 
 /* MatchObject's 'fuzzy_counts' attribute. */
@@ -21217,22 +21222,30 @@ Py_LOCAL_INLINE(RE_GroupData*) copy_groups(RE_GroupData* groups, size_t
 Py_LOCAL_INLINE(PyObject*) make_match_copy(MatchObject* self) {
     MatchObject* match;
 
+    #if defined(Py_GIL_DISABLED)
+    PyMutex_Lock(&self->mutex);
+    #endif
+
     if (!self->string) {
         /* The target string has been detached, so the MatchObject is now
          * immutable.
          */
+        #if defined(Py_GIL_DISABLED)
+        PyMutex_Unlock(&self->mutex);
+        #endif
         Py_INCREF(self);
         return (PyObject*)self;
     }
 
     /* Create a MatchObject. */
     match = PyObject_NEW(MatchObject, &Match_Type);
-    if (!match)
+    if (!match) {
+        #if defined(Py_GIL_DISABLED)
+        PyMutex_Unlock(&self->mutex);
+        #endif
         return NULL;
+    }
 
-    #if defined(Py_GIL_DISABLED)
-    PyMutex_Lock(&self->mutex);
-    #endif
     match->string = self->string;
     match->substring = self->substring;
     match->substring_offset = self->substring_offset;
