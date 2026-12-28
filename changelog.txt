@@ -1,3 +1,11 @@
+Version 2026.12.31:
+
+    PR 713: Fix copying a match and reading Match.string while another thread detaches the string
+
+Version 2026.12.30:
+
+    Mutex on match object wasn't initialised.
+
 Version 2026.12.29:
 
     Git issue 505: EncodingWarning when PYTHONWARNDEFAULTENCODING set

@@ -21239,12 +21239,8 @@ Py_LOCAL_INLINE(PyObject*) make_match_copy(MatchObject* self) {
 
     /* Create a MatchObject. */
     match = PyObject_NEW(MatchObject, &Match_Type);
-    if (!match) {
-        #if defined(Py_GIL_DISABLED)
-        PyMutex_Unlock(&self->mutex);
-        #endif
-        return NULL;
-    }
+    if (!match)
+        goto error;
 
     match->string = self->string;
     match->substring = self->substring;
@@ -21302,7 +21298,7 @@ error:
     #if defined(Py_GIL_DISABLED)
     PyMutex_Unlock(&self->mutex);
     #endif
-    Py_DECREF(match);
+    Py_XDECREF(match);
     return NULL;
 }
 
