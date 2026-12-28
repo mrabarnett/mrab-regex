@@ -1,4 +1,6 @@
 exclude *.*
+global-exclude *.pyc
+global-exclude *.pyo
 include changelog.txt
 include docs/Features.html
 include docs/UnicodeProperties.rst

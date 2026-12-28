@@ -1,3 +1,7 @@
+Version ???:
+
+    Git issue 714: __pycache__/.pyc files shouldn't be included in wheel
+
 Version 2026.12.31:
 
     PR 713: Fix copying a match and reading Match.string while another thread detaches the string
