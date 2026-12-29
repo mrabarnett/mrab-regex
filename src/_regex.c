@@ -79,8 +79,8 @@ typedef uint32_t RE_STATUS_T;
 #define RE_CONC_YES 1
 #define RE_CONC_DEFAULT 2
 
-/* The result of decoding the timeout. Values are in clock ticks. Non-negative
- * values are valid.
+/* The result of decoding the timeout. Values are in nanoseconds of elapsed
+ * (wall-clock) time. Non-negative values are valid.
  */
 #define RE_NO_TIMEOUT -1
 #define RE_BAD_TIMEOUT -2
@@ -527,8 +527,9 @@ typedef struct RE_State {
     size_t capture_change; /* Changed every time a capture group changes or there's a fuzzy error. */
     Py_ssize_t req_pos; /* The position where the required string matched. */
     Py_ssize_t req_end; /* The end position where the required string matched. */
-    Py_ssize_t timeout; /* The timeout in clock ticks. */
-    clock_t start_time; /* The clock time when matching started. */
+    Py_ssize_t timeout; /* The timeout in nanoseconds. */
+    int64_t start_time; /* The wall-clock time when matching started, in
+                         * nanoseconds. */
     int partial_side; /* The side that could truncate in a partial match. */
     /* Various flags. */
     uint16_t iterations; /* The number of iterations the matching engine has performed since checking for KeyboardInterrupt. */
@@ -2290,13 +2291,29 @@ Py_LOCAL_INLINE(void) safe_dealloc(RE_State* state, void* ptr) {
     release_GIL(state);
 }
 
+/* Returns the current wall-clock time in nanoseconds.
+ *
+ * The timeout is documented as applying to the entire operation, including
+ * time spent in a replacement callable, so it must be measured with a
+ * wall clock rather than clock(), which measures processor time and does
+ * not advance while the process is sleeping or waiting.
+ */
+Py_LOCAL_INLINE(int64_t) re_now_ns(void) {
+    struct timespec ts;
+
+    if (timespec_get(&ts, TIME_UTC) == 0)
+        return 0;
+
+    return (int64_t)ts.tv_sec * 1000000000 + (int64_t)ts.tv_nsec;
+}
+
 /* Checks whether matching has timed out. */
 Py_LOCAL_INLINE(bool) check_timed_out(RE_State* state) {
     if (state->timeout == RE_NO_TIMEOUT)
         /* No timeout. */
         return false;
 
-    if ((Py_ssize_t)(clock() - state->start_time) < state->timeout)
+    if (re_now_ns() - state->start_time < (int64_t)state->timeout)
         /* Hasn't timed out yet. */
         return false;
 
@@ -18489,6 +18506,15 @@ Py_LOCAL_INLINE(int) do_match(RE_State* state, bool search) {
 
     pattern = state->pattern;
 
+    /* The timeout applies to the entire operation, so check it on every
+     * match attempt, not only every 256 matching-loop iterations. An
+     * operation such as 'sub' with a slow replacement callable, or a
+     * scanner used slowly, may otherwise never reach the periodic check
+     * in the matching loop.
+     */
+    if (check_timed_out(state))
+        return RE_ERROR_TIMED_OUT;
+
     /* Is there enough to search? */
     if (state->reverse) {
         if (state->text_pos < state->slice_start)
@@ -18941,7 +18967,7 @@ Py_LOCAL_INLINE(bool) state_init_2(RE_State* state, PatternObject* pattern,
     }
 
     state->timeout = timeout;
-    state->start_time = timeout == RE_NO_TIMEOUT ? 0 : clock();
+    state->start_time = timeout == RE_NO_TIMEOUT ? 0 : re_now_ns();
 
     /* A state struct can sometimes be shared across threads. In such
      * instances, if multithreading is enabled we need to protect the state
@@ -21643,13 +21669,19 @@ Py_LOCAL_INLINE(Py_ssize_t) decode_timeout(PyObject* timeout) {
         return RE_BAD_TIMEOUT;
     }
 
+    if (value != value) {
+        /* NaN. */
+        set_error(RE_ERROR_BAD_TIMEOUT, NULL);
+        return RE_BAD_TIMEOUT;
+    }
+
     if (value < 0.0)
         return 0;
 
-    if (value > PY_SSIZE_T_MAX / (double)CLOCKS_PER_SEC)
+    if (value > PY_SSIZE_T_MAX / 1000000000.0)
         return RE_NO_TIMEOUT;
 
-    return (Py_ssize_t)(value * CLOCKS_PER_SEC);
+    return (Py_ssize_t)(value * 1000000000.0);
 }
 
 /* Creates a new ScannerObject. */
@@ -24208,11 +24240,11 @@ Py_LOCAL_INLINE(bool) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
   parent_node, size_t offset, size_t repeat_count, RE_Node* node, Py_ssize_t timeout_ticks) {
     PendingNodes pending_nodes;
     uint16_t check_count;
-    clock_t start_time;
+    int64_t start_time;
 
     PendingNodes_init(&pending_nodes);
     check_count = 0;
-    start_time = clock();
+    start_time = re_now_ns();
 
     for (;;) {
         if (check_count++ == 0) {
@@ -24221,7 +24253,7 @@ Py_LOCAL_INLINE(bool) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
                 goto error;
             }
 
-            if (timeout_ticks != RE_NO_TIMEOUT && clock() - start_time >= timeout_ticks) {
+            if (timeout_ticks != RE_NO_TIMEOUT && re_now_ns() - start_time >= (int64_t)timeout_ticks) {
                 set_error(RE_ERROR_TIMED_OUT, NULL);
                 goto error;
             }
@@ -24547,7 +24579,7 @@ Py_LOCAL_INLINE(void) set_test_nodes(PatternObject* pattern) {
 }
 
 /* Optimises the pattern. */
-Py_LOCAL_INLINE(bool) optimise_pattern(PatternObject* pattern, clock_t timeout_ticks) {
+Py_LOCAL_INLINE(bool) optimise_pattern(PatternObject* pattern, Py_ssize_t timeout_ticks) {
     size_t i;
 
     /* Building the nodes is made simpler by allowing branches to have a single
@@ -26659,7 +26691,7 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
     }
 
     if (timeout == Py_None)
-        timeout_ticks = PY_SSIZE_T_MAX;
+        timeout_ticks = RE_NO_TIMEOUT;
     else {
         double value;
 
@@ -26669,12 +26701,15 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
             return NULL;
         }
 
-        if (value < 0)
+        if (value != value) {
+            PyErr_SetString(PyExc_ValueError, "invalid timeout");
+            return NULL;
+        } else if (value < 0)
             timeout_ticks = 0;
-        else if (value > PY_SSIZE_T_MAX / (double)CLOCKS_PER_SEC)
+        else if (value > PY_SSIZE_T_MAX / 1000000000.0)
             timeout_ticks = RE_NO_TIMEOUT;
         else
-            timeout_ticks = (Py_ssize_t)(value * CLOCKS_PER_SEC);
+            timeout_ticks = (Py_ssize_t)(value * 1000000000.0);
     }
 
     /* If it came from a pickled source, code_list will be a packed code list
