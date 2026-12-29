@@ -5,6 +5,7 @@ import pickle
 import regex
 import string
 import sys
+import time
 import unittest
 
 # String subclasses for issue 18468.
@@ -5355,6 +5356,33 @@ thing
         ]:
             with self.subTest(pattern=pattern, text=text):
                 self.assertIsNone(regex.fullmatch(pattern, text, partial=True))
+
+    def test_timeout_is_wall_clock(self):
+        # The timeout applies to the entire operation, including time
+        # spent in a replacement callable. It must therefore be measured
+        # with a wall clock, not processor time: sleeping in the callable
+        # counts towards it (see the example in the README).
+        def slow_replace(m):
+            time.sleep(0.2)
+            return "X"
+
+        with self.assertRaises(TimeoutError):
+            regex.sub(r"[a-z]", slow_replace, "abcde", timeout=0.5)
+
+        # A generous timeout still allows the operation to complete.
+        self.assertEqual(
+            regex.sub(r"[a-z]", lambda m: "X", "abcde", timeout=10),
+            "XXXXX")
+        self.assertIsNotNone(regex.search(r"a+", "aaa", timeout=10))
+        self.assertIsNone(regex.search(r"b+", "aaa", timeout=10))
+
+        # A NaN timeout is invalid rather than silently never expiring
+        # (or expiring immediately, depending on the platform cast).
+        with self.assertRaises(ValueError):
+            regex.search(r"a", "a", timeout=float("nan"))
+        with self.assertRaises(ValueError):
+            regex.compile(r"a", timeout=float("nan"))
+
 
 def test_main():
     unittest.main(verbosity=2)
