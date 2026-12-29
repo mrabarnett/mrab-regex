@@ -1,6 +1,8 @@
-Version ???:
+Version 2026.12.32:
 
     Git issue 714: __pycache__/.pyc files shouldn't be included in wheel
+
+    PR 715: Measure the timeout in wall-clock time so it covers the entire operation
 
 Version 2026.12.31:
 

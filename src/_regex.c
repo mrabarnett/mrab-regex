@@ -58,6 +58,9 @@
 typedef uint32_t RE_CODE;
 typedef uint8_t BYTE;
 
+/* The number of ticks per second returned by now_ns(). */
+#define NS_PER_SEC 1000000000
+
 /* An unassigned codepoint. */
 #define UNASSIGNED_CODEPOINT 0x10FFFF
 
@@ -2298,13 +2301,13 @@ Py_LOCAL_INLINE(void) safe_dealloc(RE_State* state, void* ptr) {
  * wall clock rather than clock(), which measures processor time and does
  * not advance while the process is sleeping or waiting.
  */
-Py_LOCAL_INLINE(int64_t) re_now_ns(void) {
+Py_LOCAL_INLINE(int64_t) now_ns(void) {
     struct timespec ts;
 
     if (timespec_get(&ts, TIME_UTC) == 0)
         return 0;
 
-    return (int64_t)ts.tv_sec * 1000000000 + (int64_t)ts.tv_nsec;
+    return (int64_t)ts.tv_sec * NS_PER_SEC + (int64_t)ts.tv_nsec;
 }
 
 /* Checks whether matching has timed out. */
@@ -2313,7 +2316,7 @@ Py_LOCAL_INLINE(bool) check_timed_out(RE_State* state) {
         /* No timeout. */
         return false;
 
-    if (re_now_ns() - state->start_time < (int64_t)state->timeout)
+    if (now_ns() - state->start_time < (int64_t)state->timeout)
         /* Hasn't timed out yet. */
         return false;
 
@@ -18967,7 +18970,7 @@ Py_LOCAL_INLINE(bool) state_init_2(RE_State* state, PatternObject* pattern,
     }
 
     state->timeout = timeout;
-    state->start_time = timeout == RE_NO_TIMEOUT ? 0 : re_now_ns();
+    state->start_time = timeout == RE_NO_TIMEOUT ? 0 : now_ns();
 
     /* A state struct can sometimes be shared across threads. In such
      * instances, if multithreading is enabled we need to protect the state
@@ -21678,10 +21681,10 @@ Py_LOCAL_INLINE(Py_ssize_t) decode_timeout(PyObject* timeout) {
     if (value < 0.0)
         return 0;
 
-    if (value > PY_SSIZE_T_MAX / 1000000000.0)
+    if (value > PY_SSIZE_T_MAX / (double)NS_PER_SEC)
         return RE_NO_TIMEOUT;
 
-    return (Py_ssize_t)(value * 1000000000.0);
+    return (Py_ssize_t)(value * NS_PER_SEC);
 }
 
 /* Creates a new ScannerObject. */
@@ -24244,7 +24247,7 @@ Py_LOCAL_INLINE(bool) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
 
     PendingNodes_init(&pending_nodes);
     check_count = 0;
-    start_time = re_now_ns();
+    start_time = now_ns();
 
     for (;;) {
         if (check_count++ == 0) {
@@ -24253,7 +24256,7 @@ Py_LOCAL_INLINE(bool) record_subpattern_repeats_and_fuzzy_sections(RE_Node*
                 goto error;
             }
 
-            if (timeout_ticks != RE_NO_TIMEOUT && re_now_ns() - start_time >= (int64_t)timeout_ticks) {
+            if (timeout_ticks != RE_NO_TIMEOUT && now_ns() - start_time >= (int64_t)timeout_ticks) {
                 set_error(RE_ERROR_TIMED_OUT, NULL);
                 goto error;
             }
@@ -26706,10 +26709,10 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
             return NULL;
         } else if (value < 0)
             timeout_ticks = 0;
-        else if (value > PY_SSIZE_T_MAX / 1000000000.0)
+        else if (value > PY_SSIZE_T_MAX / (double)NS_PER_SEC)
             timeout_ticks = RE_NO_TIMEOUT;
         else
-            timeout_ticks = (Py_ssize_t)(value * 1000000000.0);
+            timeout_ticks = (Py_ssize_t)(value * NS_PER_SEC);
     }
 
     /* If it came from a pickled source, code_list will be a packed code list
