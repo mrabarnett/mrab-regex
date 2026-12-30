@@ -15836,9 +15836,8 @@ backtrack:
              */
 
             if (insertion_permitted(state, inner_node, inner_counts) &&
-              total_errors(state->fuzzy_counts) + total_errors(inner_counts) <
-              state->max_errors && fuzzy_ext_match(state, inner_node,
-              state->text_pos)) {
+              total_errors(state->fuzzy_counts) < state->max_errors &&
+              fuzzy_ext_match(state, inner_node, state->text_pos)) {
                 int8_t step;
                 Py_ssize_t limit;
 
