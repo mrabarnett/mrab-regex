@@ -1,5 +1,6 @@
 from weakref import proxy
 import copy
+import itertools
 import mmap
 import pickle
 import regex
@@ -1542,6 +1543,14 @@ class RegexTests(unittest.TestCase):
         self.assertEqual(regex.split(r",", "a,b,,c,"), ['a', 'b', '', 'c', ''])
         self.assertEqual([m for m in regex.splititer(r",", "a,b,,c,")], ['a',
           'b', '', 'c', ''])
+
+        # The iterator must stop after 'maxsplit' splits, like regex.split. Read
+        # only a few parts because it used to yield the last one forever.
+        for pattern in (r",", r"(,)", r"(?r),", r"(?r)(,)", r"(?V1)"):
+            for maxsplit in (-1, 1, 2, 3, 4, 5):
+                parts = regex.splititer(pattern, "a,b,,c", maxsplit=maxsplit)
+                self.assertEqual(list(itertools.islice(parts, 20)),
+                  regex.split(pattern, "a,b,,c", maxsplit=maxsplit))
 
     def test_grapheme(self):
         self.assertEqual(regex.match(r"\X", "\xE0").span(), (0, 1))
