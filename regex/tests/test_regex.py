@@ -66,6 +66,34 @@ class RegexTests(unittest.TestCase):
         if x.findall('QabbbcR') != y.findall('QabbbcR'):
             self.fail()
 
+    def test_purge(self):
+        import gc
+        from weakref import ref
+
+        word = StrSubclass('example')
+        template = StrSubclass(r'\1\1')
+        word_ref = ref(word)
+        template_ref = ref(template)
+        self.assertEqual(regex.sub(r'(\L<words>)', template, 'example',
+          words=[word]), 'exampleexample')
+        del word, template
+
+        regex.purge()
+        gc.collect()
+        self.assertIsNone(word_ref())
+        self.assertIsNone(template_ref())
+
+    def test_uncached_pattern(self):
+        import gc
+        from weakref import ref
+
+        pattern = StrSubclass('not cached')
+        pattern_ref = ref(pattern)
+        regex.compile(pattern, cache_pattern=False)
+        del pattern
+        gc.collect()
+        self.assertIsNone(pattern_ref())
+
     def test_search_star_plus(self):
         self.assertEqual(regex.search('a*', 'xxx').span(0), (0, 0))
         self.assertEqual(regex.search('x*', 'axx').span(), (0, 0))
