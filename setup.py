@@ -43,7 +43,8 @@ class build_ext_pgo(build_ext):
         if clang and machine != "universal2":
             # Python itself is usually universal, and runs as the host's machine.
             command[ : 0] = ["arch", "-" + machine]
-        subprocess.check_call(command, env=dict(os.environ, PYTHONPATH=folder))
+        subprocess.check_call(command, env=dict(os.environ, PYTHONPATH=folder,
+          PYTHONDONTWRITEBYTECODE="1"))
 
         if clang:
             subprocess.check_call(["xcrun", "llvm-profdata", "merge", "-o",
