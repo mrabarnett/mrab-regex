@@ -1,3 +1,13 @@
+Version 2027.1.1:
+
+    Update to Git issue 714: __pycache__/.pyc files shouldn't be included in wheel
+
+    PR 716: Fix BESTMATCH missing a match that needs trailing insertions
+
+    PR 717: Fix splititer yielding the last part forever when maxsplit is reached
+
+    PR 718: Release named lists and replacement templates on purge
+
 Version 2026.12.32:
 
     Git issue 714: __pycache__/.pyc files shouldn't be included in wheel
