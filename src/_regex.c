@@ -21802,11 +21802,11 @@ Py_LOCAL_INLINE(PyObject*) next_split_part(SplitterObject* self) {
                 state->must_advance = state->text_pos == state->match_pos;
             }
         } else
-            goto no_match;
+            /* The segment following the last match will be the last part. */
+            self->status = RE_ERROR_FAILURE;
 
         if (self->status == RE_ERROR_FAILURE || self->status ==
           RE_ERROR_PARTIAL) {
-no_match:
             /* Get segment following last match (even if empty). */
             if (state->reverse)
                 result = get_slice(state->string, 0, self->last_pos);
