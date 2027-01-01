@@ -5392,6 +5392,27 @@ thing
         with self.assertRaises(ValueError):
             regex.compile(r"a", timeout=float("nan"))
 
+    def test_best_match_with_trailing_insertions(self):
+        # The errors of a fuzzy section were counted twice when it tried
+        # another insertion at its end, so BESTMATCH could reach the limit
+        # early and lose a match that it had already found.
+        for pattern, text, counts in [
+            (r"(?:a){e<=2}", "abc", (0, 2, 0)),
+            (r"(?:a){e<=3}", "abcd", (0, 3, 0)),
+            (r"(?:a{2}){e<=2}", "aabc", (0, 2, 0)),
+            (r"(?:(a)(b)){e<=2}", "abcc", (0, 2, 0)),
+            (r"(?:[ab]c){e<=2}", "acab", (0, 2, 0)),
+            (r"(?r)(?:a){e<=2}", "bca", (0, 2, 0)),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                m = regex.fullmatch(pattern, text, flags=regex.BESTMATCH)
+                self.assertIsNotNone(m)
+                self.assertEqual(m.fuzzy_counts, counts)
+
+        # ENHANCEMATCH could stop at a match with more errors.
+        m = regex.fullmatch(r"(?e)a(?:c){e<=3}", "abcc")
+        self.assertEqual(m.fuzzy_counts, (0, 2, 0))
+
 
 def test_main():
     unittest.main(verbosity=2)
