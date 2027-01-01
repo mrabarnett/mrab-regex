@@ -365,10 +365,12 @@ def compile(pattern, flags=0, ignore_unused=False, cache_pattern=None, timeout=N
     return _compile(pattern, flags, ignore_unused, kwargs, cache_pattern, timeout)
 
 def purge():
-    "Clear the regular expression cache"
+    "Clear the regular expression and replacement caches."
     with _cache_lock:
         _cache.clear()
+        _named_args.clear()
         _locale_sensitive.clear()
+        _replacement_cache.clear()
 
 # Whether to cache all patterns.
 _cache_all = True
@@ -579,9 +581,6 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it, timeout=None):
     reverse = bool(info.flags & REVERSE)
     fuzzy = isinstance(parsed, _Fuzzy)
 
-    # Remember whether this pattern as an inline locale flag.
-    _locale_sensitive[locale_key] = info.inline_locale
-
     # Fix the group references.
     caught_exception = None
     try:
@@ -681,9 +680,8 @@ def _compile(pattern, flags, ignore_unused, kwargs, cache_it, timeout=None):
 
         with _cache_lock:
             _cache[pattern_key] = compiled_pattern
-
-        # Store what keyword arguments are needed.
-        _named_args[args_key] = args_needed
+            _named_args[args_key] = args_needed
+            _locale_sensitive[locale_key] = info.inline_locale
 
     return compiled_pattern
 
@@ -696,9 +694,6 @@ def _compile_replacement_helper(pattern, template):
     compiled = _replacement_cache.get(key)
     if compiled is not None:
         return compiled
-
-    if len(_replacement_cache) >= _MAXREPCACHE:
-        _replacement_cache.clear()
 
     is_unicode = isinstance(template, str)
     source = _Source(template)
@@ -735,7 +730,11 @@ def _compile_replacement_helper(pattern, template):
     if literal:
         compiled.append(make_string(literal))
 
-    _replacement_cache[key] = compiled
+    with _cache_lock:
+        if len(_replacement_cache) >= _MAXREPCACHE:
+            _replacement_cache.clear()
+
+        _replacement_cache[key] = compiled
 
     return compiled
 
