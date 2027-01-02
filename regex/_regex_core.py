@@ -384,23 +384,23 @@ def _check_firstset(info, reverse, fs):
 
     # If we ignore the case, for simplicity we won't build a firstset.
     members = set()
-    case_flags = NOCASE
     case_set = set()
 
     for i in fs:
         if isinstance(i, Character) and not i.positive:
             return None
 
-        # The case flags of an uncased character don't change what it matches.
-        if isinstance(i, SetBase) or (isinstance(i, Character) and
-          is_cased_i(info, i.value)):
+        # The case flags of an uncased character don't change what it matches,
+        # but they would change what the other members match.
+        if not isinstance(i, Character) or is_cased_i(info, i.value):
             case_set.add(i.case_flags)
 
-        case_flags |= i.case_flags
         members.add(i.with_flags(case_flags=NOCASE))
 
     if len(case_set) > 1:
         return None
+
+    case_flags = case_set.pop() if case_set else NOCASE
 
     # Build the firstset.
     fs = SetUnion(info, list(members), case_flags=case_flags & ~FULLCASE,

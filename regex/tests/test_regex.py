@@ -5441,6 +5441,23 @@ thing
         m = regex.fullmatch(r"(?e)a(?:c){e<=3}", "abcc")
         self.assertEqual(m.fuzzy_counts, (0, 2, 0))
 
+    def test_firstset_with_scoped_ignorecase(self):
+        # An uncased character in a case-insensitive part made the sets and
+        # properties next to it case-insensitive when checking where a match
+        # can start, so some matches were missed.
+        for pattern, text in [
+            (r"(?i:1)?[^_A]", "a"),
+            (r"(?i:_)|[^aB]", "A"),
+            (r"[^aB]|(?i:_)", "A"),
+            (r"(?i)1|(?-i:[^AB])", "a"),
+            (r"(?i:1)|\P{Lu}", "a"),
+            (r"(?i:k)|\P{Lu}", "a"),
+            (r"(?V1)(?i:1)|[[a-zA-Z]--[ab]]", "A"),
+            (r"(?r)[^_A](?i:1)?", "a"),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                self.assertEqual(regex.findall(pattern, text), [text])
+
 
 def test_main():
     unittest.main(verbosity=2)
