@@ -3653,7 +3653,8 @@ class Sequence(RegexBase):
 
         # Disregard case_flags if all of the characters are case-less.
         if case_flags & IGNORECASE:
-            if not any(is_cased_i(info, c) for c in characters):
+            flags = info.flags | case_flags
+            if not any(is_cased_f(flags, c) for c in characters):
                 case_flags = NOCASE
 
         if (case_flags & FULLIGNORECASE) == FULLIGNORECASE:

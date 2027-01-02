@@ -26881,7 +26881,7 @@ static PyObject* re_compile(PyObject* self_, PyObject* args) {
         /* Remove the FULLCASE flag if it's not a Unicode pattern or not
          * ignoring case.
          */
-        if (!(self->flags & RE_FLAG_UNICODE) || !(self->flags &
+        if (!(self->flags & RE_FLAG_UNICODE) || !(req_flags &
           RE_FLAG_IGNORECASE))
             req_flags &= ~RE_FLAG_FULLCASE;
 
