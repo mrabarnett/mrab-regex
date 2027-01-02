@@ -5441,6 +5441,24 @@ thing
         m = regex.fullmatch(r"(?e)a(?:c){e<=3}", "abcc")
         self.assertEqual(m.fuzzy_counts, (0, 2, 0))
 
+    def test_full_casefolding_with_scoped_ignorecase(self):
+        # Full case-folding was partly ignored if IGNORECASE was on for only
+        # part of the pattern.
+        for pattern, text in [
+            ("(?V1)(?i:\xDF)", "\xDF"),
+            ("(?V1)(?i:\xDF)", "\u1E9E"),
+            ("(?V1)(?i:\xDF)", "ss"),
+            ("(?if:\xDF)", "\xDF"),
+            ("(?V1)x(?i:\xDFt)", "x\xDFT"),
+            ("(?V1)(?i:\uFB01x)", "\uFB01X"),
+            ("(?V1)(?r)(?i:\xDF)", "\xDF"),
+            ("(?V1)(?r)(?i:\uFB01x)", "\uFB01X"),
+            ("(?V1)(?i:a?\uFB01)", "fi"),
+            ("(?V1)(?r)(?i:\uFB01a?)", "FI"),
+        ]:
+            with self.subTest(pattern=pattern, text=text):
+                self.assertEqual(regex.findall(pattern, text), [text])
+
 
 def test_main():
     unittest.main(verbosity=2)
